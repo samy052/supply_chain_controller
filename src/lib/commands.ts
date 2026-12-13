@@ -1,0 +1,1614 @@
+import {
+  allocated,
+  departed,
+  dispatchAvailable,
+  exceptions,
+  fulfillment,
+  inspectable,
+  physical,
+  productionEligible,
+  readiness,
+  receiptLines,
+  sum,
+} from './calculations';
+import {
+  admin,
+  logistics,
+  qualityTeam,
+  vendorCoordinator,
+  type AssemblyOrder,
+  type AuditLog,
+  type BillOfMaterials,
+  type Component,
+  type Data,
+  type DocumentFile,
+  type FinishedGoodsRecord,
+  type GoodsReceipt,
+  type IntegrationConfig,
+  type Plant,
+  type Product,
+  type ProductionBatch,
+  type PurchaseOrder,
+  type QualityInspection,
+  type Session,
+  type Settings,
+  type Severity,
+  type Shipment,
+  type ShipmentStatus,
+  type Transporter,
+  type User,
+  type Vendor,
+} from './model';
+import { canRead, canWrite, isVendor, type Permission } from './navigation';
+import { dateAt, scenarioData, seed } from './seed';
+
+type Master =
+  | { kind: 'vendors'; record: Vendor }
+  | { kind: 'plants'; record: Plant }
+  | { kind: 'components'; record: Component }
+  | { kind: 'users'; record: User }
+  | { kind: 'products'; record: Product }
+  | { kind: 'transporters'; record: Transporter };
+export type Command =
+  | ({ type: 'master' } & Master)
+  | { type: 'order'; record: PurchaseOrder }
+  | {
+      type: 'order-status';
+      id: string;
+      status: 'Issued' | 'Closed' | 'Cancelled';
+    }
+  | { type: 'acknowledge'; id: string; delivery: string; production: string }
+  | { type: 'revision'; id: string; date: string; reason: string }
+  | {
+      type: 'revision-decision';
+      id: string;
+      revisionId: string;
+      approve: boolean;
+    }
+  | { type: 'batch'; record: ProductionBatch; note: string }
+  | { type: 'request'; batchId: string; parentId?: string }
+  | { type: 'inspect'; record: QualityInspection }
+  | { type: 'release'; id: string; quantity: number }
+  | { type: 'finish'; record: FinishedGoodsRecord }
+  | { type: 'ship'; record: Shipment; dispatchChangeReason?: string }
+  | {
+      type: 'track';
+      id: string;
+      action: 'next' | 'cancel' | 'eta' | 'delay' | 'checkpoint' | 'document';
+      eta?: string;
+      reason?: string;
+      severity?: Severity;
+      location?: string;
+      documents?: DocumentFile[];
+    }
+  | { type: 'receipt'; record: GoodsReceipt }
+  | { type: 'excess'; id: string; itemId: string }
+  | { type: 'bom'; record: BillOfMaterials }
+  | { type: 'assembly'; record: AssemblyOrder }
+  | { type: 'reserve'; id: string; units: number }
+  | { type: 'allocate-priority' }
+  | { type: 'decision'; id: string; label: string; note: string }
+  | {
+      type: 'exception';
+      id: string;
+      status: Data['exceptions'][string]['status'];
+      owner: string;
+      notes: string;
+    }
+  | { type: 'comment'; entity: string; id: string; text: string }
+  | { type: 'settings'; settings: Settings }
+  | {
+      type: 'integration';
+      id: string;
+      action: 'configure' | 'connect' | 'sync';
+      alias?: string;
+    }
+  | { type: 'import'; orders: PurchaseOrder[] }
+  | { type: 'read'; id?: string }
+  | { type: 'date'; days: number }
+  | { type: 'risk' }
+  | { type: 'scenario'; index: number }
+  | { type: 'reset' };
+export const uid = () => crypto.randomUUID();
+export function ensure(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+const integer = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const date = (v: string) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  Number.isFinite(Date.parse(v)) &&
+  new Date(v).toISOString().slice(0, 10) === v;
+const openOrder = (p: PurchaseOrder) =>
+  !['Draft', 'Issued', 'Cancelled', 'Closed'].includes(p.status);
+const put = <T extends { id: string }>(list: T[], record: T) => {
+  const i = list.findIndex((x) => x.id === record.id);
+  if (i < 0) list.push(record);
+  else list[i] = record;
+};
+const authorization: Record<Command['type'], Permission> = {
+  master: 'master',
+  order: 'order',
+  'order-status': 'order',
+  acknowledge: 'acknowledge',
+  revision: 'acknowledge',
+  'revision-decision': 'order',
+  batch: 'batch',
+  request: 'request',
+  inspect: 'inspect',
+  release: 'inspect',
+  finish: 'finish',
+  ship: 'ship',
+  track: 'track',
+  receipt: 'receipt',
+  excess: 'excess',
+  bom: 'plan',
+  assembly: 'plan',
+  reserve: 'plan',
+  'allocate-priority': 'plan',
+  decision: 'plan',
+  exception: 'exception',
+  comment: 'comment',
+  settings: 'master',
+  integration: 'master',
+  import: 'master',
+  read: 'notify',
+  date: 'demo',
+  risk: 'demo',
+  scenario: 'demo',
+  reset: 'demo',
+};
+export const canAct = (s: Session, action: Command['type']) =>
+  canWrite(s.role, authorization[action]) ||
+  (action === 'track' && canWrite(s.role, 'ship'));
+export function validSession(d: Data, s: Session) {
+  const user = d.users.find(
+    (u) => u.id === s.userId && u.active && u.role === s.role,
+  );
+  return (
+    !!user &&
+    (!isVendor(s.role) ||
+      (!!s.vendorId &&
+        user.vendorIds.includes(s.vendorId) &&
+        d.vendors.some(
+          (v) =>
+            v.id === s.vendorId && ['Active', 'Approved'].includes(v.status),
+        ))) &&
+    (!s.plantId || d.plants.some((p) => p.id === s.plantId && p.active))
+  );
+}
+function readableNotification(s: Session, n: Data['notifications'][number]) {
+  return (
+    (!n.role || s.role === admin || n.role === s.role) &&
+    (!isVendor(s.role) || n.vendorId === s.vendorId) &&
+    (!s.plantId || !n.plantId || s.plantId === n.plantId)
+  );
+}
+export function notificationsFor(d: Data, s: Session) {
+  return d.notifications.filter((n) => readableNotification(s, n));
+}
+
+function notify(
+  d: Data,
+  a: Omit<Data['notifications'][number], 'id' | 'date' | 'readBy'>,
+  id = uid(),
+) {
+  if (d.notifications.some((n) => n.id === id)) return;
+  d.notifications.unshift({ ...a, id, date: d.day, readBy: [] });
+}
+export function refreshRisks(d: Data) {
+  const severities = ['Information', 'Warning', 'High', 'Critical'];
+  for (const e of exceptions(d).filter((e) => e.active)) {
+    d.exceptions[e.id] = e;
+    for (const rule of d.settings.notificationRules.filter(
+      (r) =>
+        r.enabled &&
+        severities.indexOf(e.severity) >= severities.indexOf(r.severity) &&
+        (!r.name.toLowerCase().includes('quality') || e.entity === 'quality'),
+    )) {
+      notify(
+        d,
+        {
+          title: e.type,
+          description: e.action,
+          entity: e.entity,
+          entityId: e.entityId,
+          vendorId: e.vendorId,
+          plantId: e.plantId,
+          severity: e.severity,
+          role: rule.recipient,
+          channels: rule.channels,
+        },
+        'risk-' + rule.id + '-' + e.id + '-' + e.severity,
+      );
+    }
+  }
+  for (const h of d.shipments.filter(
+    (h) =>
+      !['Delivered', 'Cancelled'].includes(h.status) &&
+      h.eta >= d.day &&
+      h.eta <= dateAt(d.day, 1),
+  ))
+    notify(
+      d,
+      {
+        title: 'Shipment expected to arrive',
+        description: h.number + ' is expected ' + h.eta + '.',
+        entity: 'shipments',
+        entityId: h.id,
+        vendorId: h.vendorId,
+        plantId: h.plantId,
+        severity: 'Information',
+      },
+      'arrival-' + h.id + '-' + h.eta,
+    );
+  return d;
+}
+
+export function execute(original: Data, s: Session, c: Command): Data {
+  ensure(validSession(original, s), 'Choose an active demo account.');
+  ensure(canAct(s, c.type), 'Your role cannot perform this action.');
+  if (c.type === 'reset')
+    return refreshRisks(seed(original.initializedDay ?? original.day));
+  if (c.type === 'scenario') {
+    ensure(
+      !!Number.isInteger(c.index) && c.index >= 0 && c.index < 8,
+      'Choose a scenario.',
+    );
+    return refreshRisks({
+      ...scenarioData(c.index, original.day),
+      initializedDay: original.initializedDay ?? original.day,
+    });
+  }
+  const d = structuredClone(original);
+  const scope = (vendorId?: string, plantId?: string) => {
+    ensure(
+      !isVendor(s.role) || s.vendorId === vendorId,
+      'This record is outside your vendor workspace.',
+    );
+    ensure(
+      !s.plantId || !plantId || s.plantId === plantId,
+      'This record is outside your plant workspace.',
+    );
+    return { vendorId, plantId };
+  };
+  const order = (id: string) => {
+    const p = d.orders.find((p) => p.id === id);
+    ensure(
+      p && (!isVendor(s.role) || p.status !== 'Draft'),
+      'Purchase order was not found.',
+    );
+    scope(p.vendorId, p.plantId);
+    return p;
+  };
+  const batch = (id: string) => {
+    const b = d.batches.find((b) => b.id === id);
+    ensure(b, 'Production batch was not found.');
+    order(b.orderId);
+    return b;
+  };
+  const carrierAllowed = (id: string) =>
+    s.role !== logistics ||
+    (
+      d.users.find((u) => u.id === s.userId)?.transporterIds ??
+      d.transporters.map((t) => t.id)
+    ).includes(id);
+  const shipment = (id: string) => {
+    const h = d.shipments.find((h) => h.id === id);
+    ensure(
+      h && carrierAllowed(h.transporterId),
+      'Shipment was not found in your assigned workspace.',
+    );
+    scope(h.vendorId, h.plantId);
+    return h;
+  };
+  const assembly = (id: string) => {
+    const a = d.assemblies.find((a) => a.id === id);
+    ensure(a, 'Assembly order was not found.');
+    scope(undefined, a.plantId);
+    return a;
+  };
+  const verifyOrder = (p: PurchaseOrder, previous?: PurchaseOrder) => {
+    scope(p.vendorId, p.plantId);
+    const vendor = d.vendors.find(
+      (v) =>
+        v.id === p.vendorId &&
+        ['Active', 'Approved'].includes(v.status) &&
+        v.plantIds.includes(p.plantId),
+    );
+    ensure(
+      vendor && d.plants.some((x) => x.id === p.plantId && x.active),
+      'Choose an active vendor assigned to the delivery plant.',
+    );
+    ensure(
+      p.number.trim() &&
+        !d.orders.some(
+          (x) =>
+            x.id !== p.id && x.number.toUpperCase() === p.number.toUpperCase(),
+        ),
+      'Enter a unique purchase order number.',
+    );
+    ensure(
+      date(p.date) && date(p.required) && p.required >= p.date,
+      'Required delivery must be on or after the order date.',
+    );
+    ensure(
+      p.items.length &&
+        new Set(p.items.map((i) => i.id)).size === p.items.length,
+      'Add one or more valid line items.',
+    );
+    for (const i of p.items) {
+      ensure(
+        integer(i.quantity) &&
+          i.quantity > 0 &&
+          i.required >= p.date &&
+          date(i.required) &&
+          (!i.committed || date(i.committed)) &&
+          d.components.some((x) => x.id === i.componentId && x.active) &&
+          vendor.componentIds.includes(i.componentId),
+        'Each line needs an allocated active component, a positive quantity and valid dates.',
+      );
+      ensure(
+        i.schedules.every(
+          (x) =>
+            date(x.date) &&
+            x.date >= p.date &&
+            integer(x.quantity) &&
+            x.quantity > 0,
+        ) &&
+          (!i.schedules.length ||
+            sum(i.schedules, (x) => x.quantity) === i.quantity),
+        'Delivery schedules must total the ordered quantity.',
+      );
+      ensure(
+        !d.orders.some(
+          (x) => x.id !== p.id && x.items.some((l) => l.id === i.id),
+        ),
+        'Line identifiers must be unique.',
+      );
+    }
+    if (previous && previous.status !== 'Draft') {
+      ensure(
+        previous.vendorId === p.vendorId && previous.plantId === p.plantId,
+        'Vendor and plant are fixed after issue.',
+      );
+      for (const i of previous.items) {
+        const line = p.items.find((l) => l.id === i.id);
+        const planned = sum(
+          d.batches.filter((b) => b.itemId === i.id),
+          (b) => b.planned,
+        );
+        ensure(
+          !planned ||
+            (line?.componentId === i.componentId && line.quantity >= planned),
+          'An active production line must retain its component and batch quantity.',
+        );
+      }
+    }
+  };
+  const event = (
+    entity: string,
+    entityId: string,
+    action: string,
+    before: unknown,
+    after: unknown,
+    description: string,
+    links: Partial<ReturnType<typeof scope>> = {},
+  ) => {
+    const entry: AuditLog = {
+      id: uid(),
+      entity,
+      entityId,
+      action,
+      before,
+      after,
+      user: s.userId,
+      role: s.role,
+      date: d.day + 'T' + new Date().toISOString().slice(11),
+      description,
+      ...links,
+    };
+    d.audit.unshift(entry);
+  };
+  switch (c.type) {
+    case 'master': {
+      const r = c.record;
+      ensure(r.name.trim(), 'Name is required.');
+      const records = d[c.kind] as {
+        id: string;
+        name: string;
+        code?: string;
+      }[];
+      ensure(
+        !records.some(
+          (x) =>
+            x.id !== r.id &&
+            ('code' in r
+              ? x.code?.toUpperCase() === r.code.trim().toUpperCase()
+              : x.name === r.name),
+        ),
+        'The master record already exists.',
+      );
+      if ('code' in r) ensure(r.code.trim(), 'Code is required.');
+      if (c.kind === 'vendors') {
+        ensure(
+          c.record.contact.email.includes('@') &&
+            c.record.plantIds.length &&
+            c.record.componentIds.length,
+          'Add a valid email and vendor allocations.',
+        );
+        ensure(
+          c.record.plantIds.every((id) => d.plants.some((p) => p.id === id)) &&
+            c.record.componentIds.every((id) =>
+              d.components.some((p) => p.id === id),
+            ),
+          'Check vendor allocations.',
+        );
+      }
+      if (c.kind === 'users') {
+        ensure(c.record.email.includes('@'), 'Enter a valid email.');
+        ensure(
+          c.record.vendorIds.every((id) =>
+            d.vendors.some((v) => v.id === id),
+          ) &&
+            (!c.record.transporterIds ||
+              c.record.transporterIds.every((id) =>
+                d.transporters.some((t) => t.id === id),
+              )),
+          'Check vendor and carrier assignments.',
+        );
+        ensure(
+          c.record.id !== s.userId ||
+            (c.record.active && c.record.role === s.role),
+          'Keep the current demo administrator active.',
+        );
+        ensure(
+          !isVendor(c.record.role) ||
+            c.record.vendorIds.some((id) => d.vendors.some((v) => v.id === id)),
+          'Assign a vendor to this account.',
+        );
+      }
+      const prev = records.find((x) => x.id === r.id);
+      put(records, r);
+      event(
+        c.kind,
+        r.id,
+        prev ? 'Master record updated' : 'Master record created',
+        prev,
+        r,
+        r.name,
+      );
+      break;
+    }
+    case 'order': {
+      const p = c.record;
+      const prev = d.orders.find((o) => o.id === p.id);
+      if (prev) {
+        order(prev.id);
+        ensure(
+          !['Closed', 'Cancelled'].includes(prev.status),
+          'This order is locked.',
+        );
+      }
+      ensure(
+        prev
+          ? p.status === prev.status
+          : ['Draft', 'Issued'].includes(p.status),
+        'Use the order lifecycle actions.',
+      );
+      const r = {
+        ...p,
+        originalCommit: prev?.originalCommit,
+        productionCommit: prev?.productionCommit,
+        revisions: prev?.revisions ?? [],
+      };
+      verifyOrder(r, prev);
+      put(d.orders, r);
+      const links = scope(r.vendorId, r.plantId);
+      event(
+        'purchase-orders',
+        r.id,
+        prev
+          ? 'Purchase order updated'
+          : r.status === 'Issued'
+            ? 'Purchase order issued'
+            : 'Draft created',
+        prev,
+        r,
+        r.number,
+        links,
+      );
+      if (!prev && r.status === 'Issued')
+        notify(d, {
+          ...links,
+          title: 'New purchase order assigned',
+          description: r.number,
+          entity: 'purchase-orders',
+          entityId: r.id,
+          role: vendorCoordinator,
+          severity: 'Information',
+        });
+      break;
+    }
+    case 'order-status': {
+      const p = order(c.id);
+      const links = scope(p.vendorId, p.plantId);
+      if (c.status === 'Issued') {
+        ensure(p.status === 'Draft', 'Only draft orders can be issued.');
+        verifyOrder(p);
+        notify(d, {
+          ...links,
+          title: 'New purchase order assigned',
+          description: p.number,
+          entity: 'purchase-orders',
+          entityId: p.id,
+          role: vendorCoordinator,
+          severity: 'Information',
+        });
+      } else if (c.status === 'Cancelled')
+        ensure(
+          !['Cancelled', 'Closed'].includes(p.status) &&
+            !d.batches.some((b) => b.orderId === p.id),
+          'Only orders without production records can be cancelled.',
+        );
+      else
+        ensure(
+          openOrder(p) && fulfillment(d, p).outstanding === 0,
+          'Close fully fulfilled orders only.',
+        );
+      event(
+        'purchase-orders',
+        p.id,
+        'Purchase order ' + c.status.toLowerCase(),
+        p.status,
+        c.status,
+        p.number,
+        links,
+      );
+      p.status = c.status;
+      break;
+    }
+    case 'acknowledge': {
+      const p = order(c.id);
+      ensure(
+        p.status === 'Issued' &&
+          date(c.delivery) &&
+          date(c.production) &&
+          c.production >= p.date &&
+          c.delivery >= c.production,
+        'An issued order needs valid production and delivery commitments.',
+      );
+      p.status = 'Acknowledged';
+      p.originalCommit = c.delivery;
+      p.productionCommit = c.production;
+      event(
+        'purchase-orders',
+        p.id,
+        'Purchase order acknowledged',
+        'Issued',
+        p,
+        p.number,
+        scope(p.vendorId, p.plantId),
+      );
+      break;
+    }
+    case 'revision': {
+      const p = order(c.id);
+      ensure(
+        openOrder(p) && date(c.date) && c.date >= p.date && c.reason.trim(),
+        'Provide a revised date and reason for an acknowledged order.',
+      );
+      const r = {
+        id: uid(),
+        date: c.date,
+        reason: c.reason,
+        status: 'Pending' as const,
+        requestedAt: d.day,
+      };
+      p.revisions.push(r);
+      event(
+        'purchase-orders',
+        p.id,
+        'Revision requested',
+        null,
+        r,
+        p.number,
+        scope(p.vendorId, p.plantId),
+      );
+      break;
+    }
+    case 'revision-decision': {
+      const p = order(c.id);
+      const r = p.revisions.find((r) => r.id === c.revisionId);
+      ensure(
+        openOrder(p) && r?.status === 'Pending',
+        'This revision has already been reviewed.',
+      );
+      r.status = c.approve ? 'Approved' : 'Rejected';
+      const links = scope(p.vendorId, p.plantId);
+      event(
+        'purchase-orders',
+        p.id,
+        'Revision ' + r.status.toLowerCase(),
+        'Pending',
+        r,
+        p.number,
+        links,
+      );
+      notify(d, {
+        ...links,
+        title: 'Delivery revision ' + r.status.toLowerCase(),
+        description: p.number + ' · ' + r.date,
+        entity: 'purchase-orders',
+        entityId: p.id,
+        role: vendorCoordinator,
+        severity: 'Information',
+      });
+      break;
+    }
+    case 'batch': {
+      const b = c.record;
+      const p = order(b.orderId);
+      const line = p.items.find((x) => x.id === b.itemId);
+      const prev = d.batches.find((x) => x.id === b.id);
+      ensure(
+        line && openOrder(p),
+        'Production requires an acknowledged order and a valid line.',
+      );
+      ensure(
+        !prev || (prev.itemId === b.itemId && prev.orderId === b.orderId),
+        'A batch cannot move to another PO line.',
+      );
+      ensure(
+        b.number.trim() &&
+          !d.batches.some((x) => x.id !== b.id && x.number === b.number),
+        'Enter a unique batch number.',
+      );
+      ensure(
+        [b.planned, b.produced, b.rejected, b.rework].every(integer) &&
+          b.planned > 0 &&
+          b.produced <= b.planned &&
+          b.rejected + b.rework <= b.produced,
+        'Check planned, produced, rejected and rework quantities.',
+      );
+      ensure(
+        sum(
+          d.batches.filter((x) => x.id !== b.id && x.itemId === b.itemId),
+          (x) => x.planned,
+        ) +
+          b.planned <=
+          line.quantity,
+        'Batch plans cannot exceed the order line quantity.',
+      );
+      ensure(
+        productionEligible(b) >= allocated(d, b.id) &&
+          productionEligible(b) >=
+            sum(
+              d.inspections.filter((q) => q.batchId === b.id),
+              (q) => (q.reinspectionOf ? 0 : q.inspected),
+            ),
+        'Eligible production cannot fall below inspected or shipment-allocated units.',
+      );
+      ensure(
+        [b.plannedStart, b.plannedEnd, b.expected].every(date) &&
+          b.plannedStart <= b.plannedEnd &&
+          b.plannedStart <= b.expected,
+        'Check the production dates.',
+      );
+      const stage = d.settings.milestones.find((m) => m.id === b.milestone);
+      ensure(
+        stage && (stage.enabled || prev?.milestone === stage.id),
+        'Choose an enabled milestone.',
+      );
+      ensure(
+        stage.id !== 'm6' || b.produced === b.planned,
+        'Complete the planned quantity before closing the batch.',
+      );
+      const prior =
+        d.settings.milestones.find((m) => m.id === prev?.milestone)?.sequence ??
+        -1;
+      ensure(
+        !d.settings.milestones.some(
+          (m) =>
+            m.enabled &&
+            m.mandatory &&
+            m.sequence > prior &&
+            m.sequence < stage.sequence &&
+            !prev?.updates.some((u) => u.milestone === m.id),
+        ),
+        'Record required milestones before advancing.',
+      );
+      const r = {
+        ...b,
+        actualStart:
+          prev?.actualStart ?? (stage.sequence >= 4 ? d.day : undefined),
+        actualEnd: stage.id === 'm6' ? (prev?.actualEnd ?? d.day) : undefined,
+        updated: d.day,
+        updatedBy: s.userId,
+        updates: [
+          ...(prev?.updates ?? []),
+          {
+            date: d.day,
+            milestone: b.milestone,
+            produced: b.produced,
+            user: s.userId,
+            note: c.note,
+          },
+        ],
+      };
+      const links = scope(p.vendorId, p.plantId);
+      put(d.batches, r);
+      event(
+        'production',
+        b.id,
+        prev ? 'Production updated' : 'Production batch created',
+        prev,
+        r,
+        b.number,
+        links,
+      );
+      if (
+        b.produced > 0 &&
+        b.produced !== prev?.produced &&
+        b.expected <= d.day &&
+        b.produced < b.planned
+      )
+        notify(d, {
+          ...links,
+          title: 'Production quantity variance',
+          description: b.number,
+          entity: 'production',
+          entityId: b.id,
+          severity: 'Warning',
+        });
+      break;
+    }
+    case 'request': {
+      const b = batch(c.batchId);
+      ensure(
+        inspectable(d, b.id, undefined, c.parentId) > 0 &&
+          !d.inspections.some(
+            (q) =>
+              q.batchId === b.id &&
+              q.reinspectionOf === c.parentId &&
+              q.status.startsWith('Inspection'),
+          ),
+        'There are no new units available for inspection.',
+      );
+      const p = order(b.orderId);
+      const links = scope(p.vendorId, p.plantId);
+      const id = uid();
+      const q: QualityInspection = {
+        id,
+        number:
+          'QI-' +
+          b.number +
+          '-' +
+          (d.inspections.filter((q) => q.batchId === b.id).length + 1),
+        batchId: b.id,
+        reinspectionOf: c.parentId,
+        inspected: 0,
+        accepted: 0,
+        rejected: 0,
+        defect: '',
+        notes: '',
+        date: d.day,
+        inspector: '',
+        status: 'Inspection Requested',
+        documents: [],
+      };
+      d.inspections.push(q);
+      event('quality', id, 'Inspection requested', null, q, b.number, links);
+      notify(d, {
+        ...links,
+        title: 'Quality approval pending',
+        description: b.number,
+        entity: 'quality',
+        entityId: id,
+        role: qualityTeam,
+        severity: 'Information',
+      });
+      break;
+    }
+    case 'inspect': {
+      const q = c.record;
+      const prev = d.inspections.find((x) => x.id === q.id);
+      ensure(
+        prev &&
+          prev.batchId === q.batchId &&
+          q.reinspectionOf === prev.reinspectionOf,
+        'Select an existing inspection.',
+      );
+      ensure(
+        !d.inspections.some((x) => x.reinspectionOf === q.id),
+        'Inspection results with linked reinspection records are locked.',
+      );
+      const b = batch(q.batchId);
+      const p = order(b.orderId);
+      ensure(
+        d.settings.requireQuality || !allocated(d, b.id),
+        'Release or cancel allocations before inspecting bypassed goods.',
+      );
+      ensure(
+        !d.releases.some((r) => r.inspectionId === q.id),
+        'Released inspections are locked.',
+      );
+      ensure(
+        q.number === prev.number &&
+          date(q.date) &&
+          [q.inspected, q.accepted, q.rejected].every(integer) &&
+          q.accepted + q.rejected <= q.inspected &&
+          q.inspected <= inspectable(d, b.id, q.id, q.reinspectionOf),
+        'Inspected quantities must reconcile with eligible production.',
+      );
+      ensure(
+        q.inspected >= prev.inspected,
+        'Recorded inspected units cannot be discarded.',
+      );
+      if (q.status === 'Passed' || q.status === 'Conditional Release')
+        ensure(q.accepted > 0, 'Enter accepted quantity before approving.');
+      if (q.status === 'Conditional Release')
+        ensure(q.notes.trim(), 'Add the conditional approval reason.');
+      if (['Failed', 'Rework Required'].includes(q.status))
+        ensure(
+          q.rejected > 0 && q.defect.trim(),
+          'Record rejected quantity and defect type.',
+        );
+      const r = { ...q, inspector: s.userId };
+      put(d.inspections, r);
+      event(
+        'quality',
+        q.id,
+        'Inspection ' + q.status.toLowerCase(),
+        prev,
+        r,
+        q.number,
+        scope(p.vendorId, p.plantId),
+      );
+      break;
+    }
+    case 'release': {
+      const q = d.inspections.find((x) => x.id === c.id);
+      ensure(
+        q && ['Passed', 'Conditional Release'].includes(q.status),
+        'Approve inspected units before release.',
+      );
+      const b = batch(q.batchId);
+      const p = order(b.orderId);
+      const r = d.releases.find((x) => x.inspectionId === q.id);
+      ensure(
+        integer(c.quantity) &&
+          c.quantity > (r?.quantity ?? 0) &&
+          c.quantity <= q.accepted,
+        'Release can only increase up to the accepted quantity.',
+      );
+      const release = { inspectionId: q.id, quantity: c.quantity, date: d.day };
+      d.releases = d.releases
+        .filter((x) => x.inspectionId !== q.id)
+        .concat(release);
+      event(
+        'quality',
+        q.id,
+        'Quality quantity released',
+        r,
+        release,
+        q.number,
+        scope(p.vendorId, p.plantId),
+      );
+      break;
+    }
+    case 'finish': {
+      const r = c.record;
+      const b = batch(r.batchId);
+      const p = order(b.orderId);
+      ensure(b.produced > 0, 'Produced units are required for packaging.');
+      ensure(
+        !r.authorized || (r.packed && r.labeled && !r.hold),
+        'Clear holds and confirm packaging and labeling before authorizing.',
+      );
+      const prev = d.finished.find((x) => x.batchId === r.batchId);
+      d.finished = d.finished.filter((x) => x.batchId !== r.batchId).concat(r);
+      event(
+        'finished-goods',
+        b.id,
+        'Finished goods updated',
+        prev,
+        r,
+        b.number,
+        scope(p.vendorId, p.plantId),
+      );
+      break;
+    }
+    case 'ship': {
+      const h = c.record;
+      const links = scope(h.vendorId, h.plantId);
+      const prev = d.shipments.find((x) => x.id === h.id);
+      ensure(
+        carrierAllowed(h.transporterId) &&
+          (!prev || carrierAllowed(prev.transporterId)),
+        'The carrier is outside your assigned workspace.',
+      );
+      ensure(
+        prev
+          ? ['Planned', 'Pickup Scheduled'].includes(prev.status) &&
+              h.status === prev.status
+          : h.status === 'Planned',
+        'Only planned shipments can be edited.',
+      );
+      ensure(
+        !prev || (prev.vendorId === h.vendorId && prev.plantId === h.plantId),
+        'The vendor and plant are fixed for reserved shipments.',
+      );
+      ensure(
+        h.number.trim() &&
+          !d.shipments.some(
+            (x) =>
+              x.id !== h.id &&
+              x.number.toUpperCase() === h.number.toUpperCase(),
+          ),
+        'Enter a unique shipment number.',
+      );
+      ensure(
+        d.plants.some((p) => p.id === h.plantId && p.active) &&
+          d.transporters.some((t) => t.id === h.transporterId && t.active) &&
+          h.source.trim() &&
+          integer(h.packages) &&
+          h.packages > 0,
+        'Choose an active destination, carrier, source and package count.',
+      );
+      ensure(
+        [h.pickup, h.dispatch, h.eta].every(date) &&
+          h.pickup <= h.dispatch &&
+          h.dispatch <= h.eta,
+        'Check pickup, dispatch and ETA order.',
+      );
+      ensure(
+        h.items.length &&
+          new Set(h.items.map((i) => i.batchId)).size === h.items.length &&
+          new Set(h.items.map((i) => i.id)).size === h.items.length,
+        'Use a unique batch on each shipment line.',
+      );
+      for (const i of h.items) {
+        const b = batch(i.batchId);
+        const p = order(b.orderId);
+        ensure(
+          openOrder(p) && p.vendorId === h.vendorId && p.plantId === h.plantId,
+          'All items must belong to this vendor and destination.',
+        );
+        ensure(
+          integer(i.quantity) &&
+            i.quantity > 0 &&
+            i.quantity <= dispatchAvailable(d, b.id, h.id),
+          'Shipment quantity exceeds remaining dispatch-ready quantity.',
+        );
+        ensure(
+          !d.shipments.some(
+            (x) => x.id !== h.id && x.items.some((si) => si.id === i.id),
+          ),
+          'Shipment item identifiers must be unique.',
+        );
+      }
+      const dispatchChanged = prev && prev.dispatch !== h.dispatch;
+      const reason = c.dispatchChangeReason?.trim();
+      ensure(
+        !dispatchChanged || reason,
+        'Enter a reason for the planned dispatch date change.',
+      );
+      const dispatchNote = dispatchChanged
+        ? `Planned dispatch changed from ${prev.dispatch} to ${h.dispatch}. ${reason}`
+        : h.remarks;
+      const events = prev?.events ?? [];
+      const r = {
+        ...h,
+        events: [
+          ...events,
+          {
+            id: uid(),
+            date: d.day,
+            location: h.source,
+            title: dispatchChanged
+              ? 'Dispatch date revised'
+              : prev
+                ? 'Shipment plan updated'
+                : 'Shipment Created',
+            status: h.status,
+            note: dispatchNote,
+            user: s.userId,
+          },
+        ],
+        originalEta: prev?.originalEta ?? h.eta,
+        actualPickup: prev?.actualPickup,
+        actualDispatch: prev?.actualDispatch,
+        delivered: undefined,
+      };
+      put(d.shipments, r);
+      event(
+        'shipments',
+        h.id,
+        dispatchChanged
+          ? 'Dispatch date revised'
+          : prev
+            ? 'Shipment plan updated'
+            : 'Shipment created',
+        prev,
+        r,
+        dispatchChanged ? h.number + ' · ' + dispatchNote : h.number,
+        links,
+      );
+      if (dispatchChanged)
+        notify(d, {
+          ...links,
+          title: 'Dispatch date revised',
+          description: h.number + ' · ' + dispatchNote,
+          entity: 'shipments',
+          entityId: h.id,
+          severity: 'Information',
+        });
+      break;
+    }
+    case 'track': {
+      const h = shipment(c.id);
+      const previous = structuredClone(h);
+      ensure(
+        canWrite(s.role, 'track') ||
+          c.action === 'cancel' ||
+          c.action === 'document',
+        'This tracking action requires the logistics role.',
+      );
+      ensure(
+        h.status !== 'Cancelled' &&
+          (h.status !== 'Delivered' || c.action === 'document'),
+        'This shipment is already finalized.',
+      );
+      let title = '';
+      let location = c.location || 'Regional checkpoint';
+      if (c.action === 'cancel') {
+        ensure(!departed(h), 'Dispatched shipments cannot be cancelled.');
+        h.status = 'Cancelled';
+        title = 'Shipment cancelled';
+      }
+      if (c.action === 'document') {
+        h.documents.push(...(c.documents ?? []));
+        title = 'Shipment documents added';
+      }
+      if (c.action === 'eta' || c.action === 'delay') {
+        ensure(
+          c.eta && date(c.eta) && c.eta >= d.day,
+          'Enter an ETA on or after the demo date.',
+        );
+        ensure(
+          c.action !== 'delay' || c.reason?.trim(),
+          'Enter a delay reason.',
+        );
+        h.eta = c.eta;
+        if (c.action === 'delay') {
+          h.delay = c.reason!;
+          h.severity = c.severity ?? 'High';
+        } else {
+          h.delay = '';
+          h.severity = undefined;
+        }
+        title = c.action === 'eta' ? 'ETA Revised' : 'Delay Reported';
+        notify(d, {
+          ...scope(h.vendorId, h.plantId),
+          title,
+          description: h.number + ' · ' + h.eta,
+          entity: 'shipments',
+          entityId: h.id,
+          severity: c.severity ?? 'Warning',
+        });
+      }
+      if (c.action === 'checkpoint') {
+        ensure(
+          departed(h),
+          'Dispatch the shipment before adding a transit checkpoint.',
+        );
+        title = 'Transit Checkpoint';
+      }
+      if (c.action === 'next') {
+        const next: Partial<Record<ShipmentStatus, [ShipmentStatus, string]>> =
+          {
+            Planned: ['Pickup Scheduled', 'Pickup Scheduled'],
+            'Pickup Scheduled': ['Picked Up', 'Pickup Confirmed'],
+            'Picked Up': ['Dispatched', 'Departed Vendor Facility'],
+            Dispatched: ['In Transit', 'In Transit'],
+            'In Transit': ['Out for Delivery', 'Out for Delivery'],
+            'Out for Delivery': ['Delivered', 'Arrived at Plant'],
+          };
+        const step = next[h.status];
+        ensure(step, 'No further tracking event is available.');
+        if (step[0] === 'Dispatched')
+          for (const i of h.items)
+            ensure(
+              i.quantity <= dispatchAvailable(d, i.batchId, h.id),
+              'Dispatch authorization or available quantity changed. Review the shipment plan.',
+            );
+        h.status = step[0];
+        title = step[1];
+        if (h.status === 'Picked Up') h.actualPickup = d.day;
+        if (h.status === 'Dispatched') h.actualDispatch = d.day;
+        if (h.status === 'Delivered') {
+          h.delivered = d.day;
+          location = d.plants.find((p) => p.id === h.plantId)?.city ?? location;
+        }
+        if (['Pickup Scheduled', 'Picked Up', 'Dispatched'].includes(h.status))
+          location = h.source;
+      }
+      h.events.push({
+        id: uid(),
+        date: d.day,
+        location,
+        title,
+        status: h.status,
+        note: [c.reason, c.eta ? 'Revised ETA ' + c.eta : '']
+          .filter(Boolean)
+          .join(' · '),
+        user: s.userId,
+      });
+      if (h.status === 'Delivered' && c.action === 'next')
+        h.events.push({
+          id: uid(),
+          date: d.day,
+          location,
+          title: 'Delivered',
+          status: h.status,
+          note: 'Plant arrival confirmed',
+          user: s.userId,
+        });
+      event(
+        'shipments',
+        h.id,
+        title,
+        previous,
+        h,
+        h.number,
+        scope(h.vendorId, h.plantId),
+      );
+      break;
+    }
+    case 'receipt': {
+      const r = c.record;
+      const h = shipment(r.shipmentId);
+      ensure(h.status === 'Delivered', 'Receive material after plant arrival.');
+      ensure(
+        r.number.trim() &&
+          !d.receipts.some(
+            (x) =>
+              x.id === r.id ||
+              x.number.toUpperCase() === r.number.toUpperCase(),
+          ),
+        'This receipt has already been recorded or the GRN number is in use.',
+      );
+      ensure(
+        date(r.date) &&
+          r.date >= (h.delivered ?? h.dispatch) &&
+          r.date <= d.day,
+        'Receipt date must follow arrival and be within the current demo date.',
+      );
+      ensure(
+        r.items.length &&
+          new Set(r.items.map((i) => i.shipmentItemId)).size === r.items.length,
+        'Select one or more unique shipment lines.',
+      );
+      for (const i of r.items) {
+        const item = h.items.find((x) => x.id === i.shipmentItemId);
+        ensure(
+          item &&
+            [i.physical, i.accepted, i.damaged, i.rejected].every(integer) &&
+            i.physical > 0 &&
+            i.accepted + i.damaged + i.rejected <= i.physical,
+          'Physical, accepted, damaged and rejected amounts must reconcile.',
+        );
+        ensure(
+          physical(d, item.id) < item.quantity,
+          'The entire shipment line has already been received.',
+        );
+        ensure(!i.excessApproved, 'Excess stock requires separate approval.');
+      }
+      const links = scope(h.vendorId, h.plantId);
+      d.receipts.push({ ...r, user: s.userId });
+      event(
+        'goods-receipts',
+        r.id,
+        'Goods receipt confirmed',
+        null,
+        r,
+        r.number,
+        links,
+      );
+      break;
+    }
+    case 'excess': {
+      const row = receiptLines(d).find(
+        (r) => r.receipt.id === c.id && r.item.shipmentItemId === c.itemId,
+      );
+      ensure(row, 'Receipt line was not found.');
+      const links = scope(row.shipment.vendorId, row.shipment.plantId);
+      const approved = row.item.accepted - row.regularAccepted;
+      ensure(
+        approved > row.item.excessApproved,
+        'There is no accepted excess awaiting approval.',
+      );
+      event(
+        'goods-receipts',
+        c.id,
+        'Excess stock approved',
+        row.item.excessApproved,
+        approved,
+        row.receipt.number,
+        links,
+      );
+      row.item.excessApproved = approved;
+      break;
+    }
+    case 'bom': {
+      const b = c.record;
+      ensure(
+        d.products.some((p) => p.id === b.productId && p.active) &&
+          b.revision.trim() &&
+          b.items.length &&
+          b.items.some((i) => i.mandatory),
+        'Select an active product, revision and mandatory components.',
+      );
+      ensure(
+        new Set(b.items.map((i) => i.componentId)).size === b.items.length &&
+          b.items.every(
+            (i) =>
+              integer(i.perUnit) &&
+              i.perUnit > 0 &&
+              d.components.some((x) => x.id === i.componentId && x.active),
+          ),
+        'BOM components must be unique and have positive quantities.',
+      );
+      ensure(
+        !d.boms.some(
+          (p) =>
+            p.id !== b.id &&
+            p.productId === b.productId &&
+            p.revision === b.revision,
+        ),
+        'A BOM with this revision already exists.',
+      );
+      const prev = d.boms.find((x) => x.id === b.id);
+      ensure(
+        !prev || !d.assemblies.some((a) => a.bomId === b.id),
+        'Create a new revision for a BOM used by an assembly order.',
+      );
+      put(d.boms, b);
+      event('bom', b.id, 'BOM saved', prev, b, b.revision);
+      break;
+    }
+    case 'assembly': {
+      const a = c.record;
+      const links = scope(undefined, a.plantId);
+      const prev = d.assemblies.find((x) => x.id === a.id);
+      ensure(
+        a.number.trim() &&
+          !d.assemblies.some((x) => x.id !== a.id && x.number === a.number),
+        'Enter a unique assembly order number.',
+      );
+      ensure(
+        d.boms.some((b) => b.id === a.bomId) &&
+          d.plants.some((p) => p.id === a.plantId && p.active) &&
+          integer(a.quantity) &&
+          a.quantity > 0 &&
+          date(a.needBy),
+        'Select a BOM, plant, date and positive assembly quantity.',
+      );
+      const reservation = d.reservations.find((r) => r.assemblyId === a.id);
+      ensure(
+        !reservation ||
+          a.status === 'Cancelled' ||
+          (a.plantId === prev?.plantId &&
+            a.bomId === prev?.bomId &&
+            a.quantity >= reservation.units),
+        'Release stock before changing the plant, BOM or quantity.',
+      );
+      if (a.status === 'Cancelled')
+        d.reservations = d.reservations.filter((r) => r.assemblyId !== a.id);
+      const r = { ...a, decisions: prev?.decisions ?? [] };
+      put(d.assemblies, r);
+      event(
+        'assembly-orders',
+        a.id,
+        'Assembly order saved',
+        prev,
+        r,
+        a.number,
+        links,
+      );
+      break;
+    }
+    case 'reserve': {
+      const a = assembly(c.id);
+      const r = readiness(d, a);
+      ensure(
+        integer(c.units) &&
+          c.units <= r.current &&
+          !['Completed', 'Cancelled'].includes(a.status),
+        'Reserve only units fully supported by usable, unallocated inventory.',
+      );
+      const prev = d.reservations.find((r) => r.assemblyId === a.id);
+      d.reservations = d.reservations.filter((x) => x.assemblyId !== a.id);
+      const next = {
+        id: prev?.id ?? uid(),
+        assemblyId: a.id,
+        units: c.units,
+        date: d.day,
+        items: r.rows
+          .filter((x) => x.mandatory)
+          .map((x) => ({
+            componentId: x.componentId,
+            quantity: x.perUnit * c.units,
+          })),
+      };
+      if (c.units) d.reservations.push(next);
+      event(
+        'assembly-orders',
+        a.id,
+        c.units
+          ? 'Inventory reservation saved'
+          : 'Inventory reservation released',
+        prev,
+        next,
+        a.number,
+        scope(undefined, a.plantId),
+      );
+      break;
+    }
+    case 'allocate-priority': {
+      const rank = { Critical: 0, High: 1, Normal: 2 };
+      const queue = d.assemblies
+        .filter(
+          (a) =>
+            ['Planned', 'Released'].includes(a.status) &&
+            (!s.plantId || s.plantId === a.plantId),
+        )
+        .sort(
+          (a, b) =>
+            rank[a.priority] - rank[b.priority] ||
+            a.needBy.localeCompare(b.needBy) ||
+            a.number.localeCompare(b.number),
+        );
+      const previous = d.reservations.filter((r) =>
+        queue.some((a) => a.id === r.assemblyId),
+      );
+      d.reservations = d.reservations.filter(
+        (r) => !queue.some((a) => a.id === r.assemblyId),
+      );
+      for (const a of queue) {
+        const r = readiness(d, a);
+        if (!r.current) continue;
+        d.reservations.push({
+          id: previous.find((p) => p.assemblyId === a.id)?.id ?? uid(),
+          assemblyId: a.id,
+          units: r.current,
+          date: d.day,
+          items: r.rows
+            .filter((x) => x.mandatory)
+            .map((x) => ({
+              componentId: x.componentId,
+              quantity: x.perUnit * r.current,
+            })),
+        });
+      }
+      event(
+        'assembly-orders',
+        'priority',
+        'Inventory allocated by priority',
+        previous,
+        d.reservations.filter((r) => queue.some((a) => a.id === r.assemblyId)),
+        'Priority, need-by date, and order number determine allocation',
+        scope(undefined, s.plantId),
+      );
+      break;
+    }
+    case 'decision': {
+      const a = assembly(c.id);
+      ensure(
+        c.label.trim() && c.note.trim(),
+        'Add a planning decision and note.',
+      );
+      const r = {
+        id: uid(),
+        date: d.day,
+        type: c.label,
+        note: c.note,
+        user: s.userId,
+      };
+      a.decisions.push(r);
+      event(
+        'assembly-orders',
+        a.id,
+        'Planning decision recorded',
+        null,
+        r,
+        c.label,
+        scope(undefined, a.plantId),
+      );
+      break;
+    }
+    case 'exception': {
+      const e = exceptions(d).find((e) => e.id === c.id);
+      ensure(e, 'Exception was not found.');
+      const links = scope(e.vendorId, e.plantId);
+      ensure(
+        !isVendor(s.role) || !e.assemblyId,
+        'This exception belongs to the planning workspace.',
+      );
+      ensure(
+        !c.owner || d.users.some((u) => u.id === c.owner && u.active),
+        'Choose an active owner.',
+      );
+      const r = { ...e, status: c.status, notes: c.notes, owner: c.owner };
+      d.exceptions[c.id] = r;
+      event(
+        'exceptions',
+        e.id,
+        'Exception ' + r.status.toLowerCase(),
+        e,
+        r,
+        e.type,
+        links,
+      );
+      break;
+    }
+    case 'comment': {
+      ensure(
+        canRead(s.role, c.entity) && c.text.trim(),
+        'Enter a comment for an accessible record.',
+      );
+      let links: ReturnType<typeof scope>;
+      if (c.entity === 'assembly-orders')
+        links = scope(undefined, assembly(c.id).plantId);
+      else if (c.entity === 'shipments' || c.entity === 'dispatch') {
+        const h = shipment(c.id);
+        links = scope(h.vendorId, h.plantId);
+      } else {
+        ensure(
+          ['purchase-orders', 'production', 'quality'].includes(c.entity),
+          'This record does not support comments.',
+        );
+        const q =
+          c.entity === 'quality'
+            ? d.inspections.find((q) => q.id === c.id)
+            : undefined;
+        const p = order(
+          c.entity === 'purchase-orders'
+            ? c.id
+            : batch(q?.batchId ?? c.id).orderId,
+        );
+        links = scope(p.vendorId, p.plantId);
+      }
+      const comment = {
+        id: uid(),
+        entity: c.entity,
+        entityId: c.id,
+        text: c.text.trim(),
+        user: s.userId,
+        date: d.day,
+      };
+      d.comments.push(comment);
+      event(
+        c.entity,
+        c.id,
+        'Comment added',
+        null,
+        comment,
+        comment.text,
+        links,
+      );
+      break;
+    }
+    case 'settings': {
+      const r = c.settings;
+      ensure(
+        integer(r.updateDays) &&
+          r.updateDays > 0 &&
+          integer(r.criticalDays) &&
+          r.criticalDays > 0 &&
+          r.weights.every(integer) &&
+          sum(r.weights, (w) => w) === 100,
+        'Thresholds must be positive and score weights must sum to 100.',
+      );
+      ensure(
+        new Set(r.milestones.map((m) => m.id)).size === r.milestones.length &&
+          new Set(r.milestones.map((m) => m.sequence)).size ===
+            r.milestones.length &&
+          r.milestones.every((m) => m.name.trim() && integer(m.sequence)) &&
+          d.settings.milestones.every((m) =>
+            r.milestones.some((n) => n.id === m.id),
+          ) &&
+          r.milestones.find((m) => m.id === 'm6')?.enabled,
+        'Keep historical milestone identifiers and an enabled completion milestone.',
+      );
+      event(
+        'workflow',
+        'settings',
+        'Workflow configuration updated',
+        d.settings,
+        r,
+        'Workflow, risk and measurement preferences',
+      );
+      d.settings = r;
+      break;
+    }
+    case 'integration': {
+      const i = d.integrations.find((i) => i.id === c.id);
+      ensure(i, 'Integration was not found.');
+      const prev = { ...i };
+      if (c.action === 'configure') {
+        ensure(c.alias?.trim(), 'Enter a demo configuration name.');
+        i.alias = c.alias;
+        i.status = 'Configured';
+      }
+      if (c.action === 'connect') i.status = 'Connected';
+      if (c.action === 'sync') {
+        ensure(
+          i.status === 'Connected',
+          'Simulate a connection before synchronizing.',
+        );
+        i.lastSync = d.day;
+      }
+      event('integrations', i.id, 'Simulated ' + c.action, prev, i, i.name);
+      break;
+    }
+    case 'import': {
+      ensure(c.orders.length > 0, 'There are no valid orders to import.');
+      for (const p of c.orders) {
+        ensure(
+          !d.orders.some((o) => o.id === p.id),
+          'This source identifier has already been imported.',
+        );
+        verifyOrder(p);
+        d.orders.push({ ...p, status: 'Issued', revisions: [] });
+        event(
+          'purchase-orders',
+          p.id,
+          'Simulated ERP order imported',
+          null,
+          p,
+          p.number,
+          scope(p.vendorId, p.plantId),
+        );
+      }
+      break;
+    }
+    case 'read': {
+      const entries = d.notifications.filter(
+        (n) => (!c.id || n.id === c.id) && readableNotification(s, n),
+      );
+      for (const n of entries)
+        if (!n.readBy.includes(s.userId)) n.readBy.push(s.userId);
+      return d;
+    }
+    case 'date': {
+      ensure(
+        integer(c.days) && c.days > 0 && c.days <= 365,
+        'Advance by 1 to 365 days.',
+      );
+      const before = d.day;
+      d.day = dateAt(d.day, c.days);
+      event(
+        'demo',
+        'clock',
+        'Demo date advanced',
+        before,
+        d.day,
+        'Simulated business date updated',
+      );
+      break;
+    }
+    case 'risk':
+      event(
+        'demo',
+        'risks',
+        'Risk check completed',
+        null,
+        exceptions(d).filter((e) => e.active).length,
+        'Operational risks recalculated',
+      );
+      break;
+  }
+  return refreshRisks(d);
+}
+export type { IntegrationConfig };
