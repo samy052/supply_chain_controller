@@ -716,9 +716,13 @@ export function Shipments({
           const activeTransporter =
             d.transporters.find((t) => t.id === activeShip.transporterId)
               ?.name ?? 'Assigned Carrier';
-          const distMiles = 180 + (activeUnits % 340);
-          const estWeight = activeUnits * 14;
-          const estValueK = Math.max(18, Math.round(activeUnits * 0.42));
+          const distKm = 280 + (activeUnits % 520);
+          const estWeightKg = activeUnits * 12;
+          const weightDisplay =
+            estWeightKg >= 1000
+              ? `${(estWeightKg / 1000).toFixed(2)} tonnes`
+              : `${estWeightKg.toLocaleString('en-IN')} kg`;
+          const estValueLakhs = Math.max(1.8, Number((activeUnits * 0.036).toFixed(1)));
           const progressIdx =
             activeShip.status === 'Delivered'
               ? 4
@@ -900,8 +904,7 @@ export function Shipments({
                               <div>
                                 <strong>{itemCarrier}</strong>
                                 <small>
-                                  {item.tracking || item.number} · {distMiles}{' '}
-                                  mi
+                                  {item.tracking || item.number} · {distKm} km
                                 </small>
                               </div>
                             </div>
@@ -931,7 +934,7 @@ export function Shipments({
                       </span>
                       Total distance
                     </div>
-                    <strong>{distMiles} miles</strong>
+                    <strong>{distKm.toLocaleString('en-IN')} km</strong>
                     <small className={isDelayed ? 'down' : 'up'}>
                       {isDelayed
                         ? '↓ Transit delay flagged on corridor'
@@ -945,7 +948,7 @@ export function Shipments({
                       </span>
                       Total load
                     </div>
-                    <strong>{estWeight.toLocaleString()} lbs</strong>
+                    <strong>{weightDisplay}</strong>
                     <small className="up">
                       ↑ {activeUnits} units across {activeShip.items.length}{' '}
                       batch(es)
@@ -958,7 +961,7 @@ export function Shipments({
                       </span>
                       Shipment value
                     </div>
-                    <strong>${estValueK}k</strong>
+                    <strong>₹{estValueLakhs} L</strong>
                     <small>
                       → {activeTransporter} · ETA{' '}
                       {dateLabel(activeShip.eta, 'dd MMM')}
@@ -1007,40 +1010,40 @@ export function Shipments({
                     {/* Highway shields */}
                     <g transform="translate(555,248)">
                       <rect
-                        width="28"
+                        width="38"
                         height="20"
                         rx="4"
                         fill="var(--surface)"
                         stroke="var(--line-strong)"
                       />
                       <text
-                        x="14"
+                        x="19"
                         y="14"
                         textAnchor="middle"
                         fontSize="10"
                         fontWeight="700"
                         fill="var(--muted)"
                       >
-                        I-80
+                        NH-48
                       </text>
                     </g>
                     <g transform="translate(215,172)">
                       <rect
-                        width="32"
+                        width="38"
                         height="20"
                         rx="4"
                         fill="var(--surface)"
                         stroke="var(--line-strong)"
                       />
                       <text
-                        x="16"
+                        x="19"
                         y="14"
                         textAnchor="middle"
                         fontSize="10"
                         fontWeight="700"
                         fill="var(--muted)"
                       >
-                        NH-4
+                        NH-44
                       </text>
                     </g>
                     {/* Planned full corridor */}
