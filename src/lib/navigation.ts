@@ -47,7 +47,6 @@ export const navigation = [
     label: 'Overview',
     items: [
       { key: 'dashboard', label: 'Control Tower', icon: LayoutDashboard },
-      { key: 'ask-ai', label: 'Ask AI', icon: Sparkles },
       { key: 'exceptions', label: 'Exception Center', icon: AlertTriangle },
       { key: 'activity', label: 'Activity Feed', icon: Activity },
     ],
@@ -121,6 +120,10 @@ export const navigation = [
       { key: 'audit-logs', label: 'Audit Logs', icon: FileClock },
       { key: 'demo', label: 'Demo Settings', icon: Route },
     ],
+  },
+  {
+    label: 'AI Assistant',
+    items: [{ key: 'ask-ai', label: 'Ask AI', icon: Sparkles }],
   },
 ];
 export const modules = navigation

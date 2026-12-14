@@ -202,6 +202,7 @@ function Shell({
   const current = modules.find((m) => m.key === page);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
     Overview: true,
+    'AI Assistant': true,
     ...(current?.group ? { [current.group]: true } : {}),
   }));
   useEffect(() => {
