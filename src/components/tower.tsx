@@ -592,8 +592,28 @@ export function Tower({ page }: { page: string }) {
     let mounted = true;
     const initialize = async () => {
       await useTower.persist.rehydrate();
-      if (!localStorage.getItem('virtual-it-control-tower'))
+      if (!localStorage.getItem('virtual-it-control-tower')) {
         useTower.setState({ data: refreshRisks(seed()) });
+      } else {
+        const currentData = useTower.getState().data;
+        if (
+          !currentData.customerOrders?.length ||
+          !currentData.rawMaterials?.length
+        ) {
+          const fresh = seed(currentData.day);
+          useTower.setState({
+            data: {
+              ...currentData,
+              customerOrders: currentData.customerOrders?.length
+                ? currentData.customerOrders
+                : fresh.customerOrders,
+              rawMaterials: currentData.rawMaterials?.length
+                ? currentData.rawMaterials
+                : fresh.rawMaterials,
+            },
+          });
+        }
+      }
       if (mounted) setReady(true);
     };
     void initialize();
