@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { AdminFallback } from './workspace-fallback';
 import { Integrations, Master, Workflow } from './admin';
 import { Analytics, Performance, Reports } from './analytics';
+import { AskAiPage } from './ask-ai';
 import { DemoCenter } from './demo-center';
 import { Inventory, Receipts, Shipments } from './logistics';
 import { FinishedGoods, Production, Quality } from './manufacturing';
@@ -31,6 +32,8 @@ function RoutedWorkspace({
     close: () => update('record', ''),
   };
   switch (page) {
+    case 'ask-ai':
+      return <AskAiPage {...props} />;
     case 'customer-orders':
       return <OrderManagement {...props} />;
     case 'vendors':

@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Sparkles,
   Truck,
   Users,
   Warehouse,
@@ -46,6 +47,7 @@ export const navigation = [
     label: 'Overview',
     items: [
       { key: 'dashboard', label: 'Control Tower', icon: LayoutDashboard },
+      { key: 'ask-ai', label: 'Ask AI', icon: Sparkles },
       { key: 'exceptions', label: 'Exception Center', icon: AlertTriangle },
       { key: 'activity', label: 'Activity Feed', icon: Activity },
     ],
@@ -264,7 +266,7 @@ export const permissions = Object.keys(writes) as Permission[];
 export const isVendor = (role: Role) =>
   role === vendorCoordinator || role === vendorProduction;
 export const canRead = (role: Role, page: string) =>
-  ['notifications', 'demo'].includes(page) ||
+  ['notifications', 'demo', 'ask-ai'].includes(page) ||
   reads[role].includes('*') ||
   reads[role].includes(page);
 export const canWrite = (role: Role, action: Permission) =>

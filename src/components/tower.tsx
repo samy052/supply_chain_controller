@@ -35,6 +35,7 @@ import {
 import { seed } from '@/lib/seed';
 import { useTower } from '@/lib/store';
 import { Dashboard } from './dashboard';
+import { FloatingAskAi } from './floating-ai';
 import { Workspace } from './workspace';
 import { dateLabel, Empty, PageTitle, Status } from './common';
 import { Dialog } from './ui/dialog';
@@ -577,6 +578,7 @@ function Shell({
           </div>
         </Dialog>
       )}
+      <FloatingAskAi data={data} />
     </div>
   );
 }
