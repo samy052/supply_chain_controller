@@ -417,6 +417,10 @@ export interface Settings {
   weights: [number, number, number, number];
   notificationRules: WorkflowRule[];
 }
+export interface CustomerOrderLine {
+  productId: string;
+  quantity: number;
+}
 export interface CustomerOrder {
   id: string;
   number: string;
@@ -425,6 +429,7 @@ export interface CustomerOrder {
   plantId: string;
   productId: string;
   quantity: number;
+  items?: CustomerOrderLine[];
   orderDate: string;
   targetDate: string;
   priority: 'Standard' | 'High' | 'Urgent';

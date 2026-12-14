@@ -551,7 +551,11 @@ export function seed(day = today()): Data {
         customer: 'Bharat Mobility Fleet Ltd.',
         plantId: plants[0]?.id ?? 'p0',
         productId: products[0]?.id ?? 'pr0',
-        quantity: 120,
+        quantity: 160,
+        items: [
+          { productId: products[0]?.id ?? 'pr0', quantity: 120 },
+          { productId: products[1]?.id ?? 'pr1', quantity: 40 },
+        ],
         orderDate: dateAt(day, -14),
         targetDate: dateAt(day, 10),
         priority: 'Urgent',
@@ -564,7 +568,11 @@ export function seed(day = today()): Data {
         customer: 'Pune Assembly Line B',
         plantId: plants[0]?.id ?? 'p0',
         productId: products[1]?.id ?? 'pr1',
-        quantity: 80,
+        quantity: 105,
+        items: [
+          { productId: products[1]?.id ?? 'pr1', quantity: 80 },
+          { productId: products[2]?.id ?? 'pr2', quantity: 25 },
+        ],
         orderDate: dateAt(day, -10),
         targetDate: dateAt(day, 16),
         priority: 'High',
@@ -578,6 +586,12 @@ export function seed(day = today()): Data {
         plantId: plants[1]?.id ?? plants[0]?.id ?? 'p0',
         productId: products[2]?.id ?? products[0]?.id ?? 'pr0',
         quantity: 60,
+        items: [
+          {
+            productId: products[2]?.id ?? products[0]?.id ?? 'pr0',
+            quantity: 60,
+          },
+        ],
         orderDate: dateAt(day, -7),
         targetDate: dateAt(day, 21),
         priority: 'Standard',

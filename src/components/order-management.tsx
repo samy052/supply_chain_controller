@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Plus } from 'lucide-react';
+import { ArrowRight, Plus, Trash2 } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -15,7 +15,7 @@ import {
 } from 'recharts';
 import { inventory, sum } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
-import type { CustomerOrder } from '@/lib/model';
+import type { CustomerOrder, CustomerOrderLine, Data } from '@/lib/model';
 import { useTower } from '@/lib/store';
 import { chartAxisTick, ChartTooltip } from './charts';
 import {
@@ -47,6 +47,146 @@ const orderStatuses = [
   'Shortage Risk',
 ] as const;
 
+const orderLines = (o: CustomerOrder): CustomerOrderLine[] =>
+  o.items?.length ? o.items : [{ productId: o.productId, quantity: o.quantity }];
+
+function DemandOrderForm({
+  d,
+  ordersCount,
+  close,
+}: {
+  d: Data;
+  ordersCount: number;
+  close: () => void;
+}) {
+  const [lines, setLines] = useState<CustomerOrderLine[]>([
+    { productId: d.products[0]?.id ?? '', quantity: 50 },
+  ]);
+
+  const addLine = () =>
+    setLines((prev) => [
+      ...prev,
+      {
+        productId: d.products[prev.length % d.products.length]?.id ?? '',
+        quantity: 25,
+      },
+    ]);
+
+  const updateLine = (idx: number, patch: Partial<CustomerOrderLine>) =>
+    setLines((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+    );
+
+  const removeLine = (idx: number) =>
+    setLines((prev) => prev.filter((_, i) => i !== idx));
+
+  return (
+    <Form
+      fields={[
+        selectField('type', 'Order type', options([...orderTypes])),
+        field('customer', 'Customer / internal line', 'text'),
+        selectField('plantId', 'Delivery plant', entities(d.plants)),
+        field('targetDate', 'Target delivery date', 'date'),
+        selectField('priority', 'Priority', options(['Standard', 'High', 'Urgent'])),
+      ]}
+      initial={{
+        type: 'Customer Order',
+        customer: '',
+        plantId: d.plants[0]?.id ?? '',
+        targetDate: d.day,
+        priority: 'High',
+      }}
+      onClose={close}
+      onSave={(vals) => {
+        const validLines = lines.filter((l) => l.productId && l.quantity > 0);
+        if (!validLines.length) return false;
+        const totalQty = sum(validLines, (l) => l.quantity);
+        const newOrder: CustomerOrder = {
+          id: uid(),
+          number: `ORD-2026-${106 + ordersCount}`,
+          type: (vals.type as CustomerOrder['type']) || 'Customer Order',
+          customer: vals.customer.trim() || 'Internal Production Line',
+          plantId: vals.plantId,
+          productId: validLines[0].productId,
+          quantity: totalQty,
+          items: validLines,
+          orderDate: d.day,
+          targetDate: vals.targetDate || d.day,
+          priority: (vals.priority as CustomerOrder['priority']) || 'Standard',
+          status: 'Confirmed',
+        };
+        useTower.setState((state) => ({
+          data: {
+            ...state.data,
+            customerOrders: [newOrder, ...(state.data.customerOrders ?? [])],
+          },
+        }));
+        return true;
+      }}
+    >
+      <div className="line-editor">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginBottom: 8,
+          }}
+        >
+          <strong style={{ fontSize: 12 }}>Product line items</strong>
+          <button type="button" className="button" onClick={addLine}>
+            <Plus size={14} /> Add product
+          </button>
+        </div>
+        {lines.map((line, idx) => (
+          <div
+            key={idx}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(0, 1fr) 92px 34px',
+              gap: 8,
+              alignItems: 'center',
+              marginBottom: 8,
+            }}
+          >
+            <select
+              aria-label={`Product ${idx + 1}`}
+              value={line.productId}
+              onChange={(e) => updateLine(idx, { productId: e.target.value })}
+            >
+              {d.products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={1}
+              aria-label={`Quantity ${idx + 1}`}
+              value={line.quantity || ''}
+              onChange={(e) =>
+                updateLine(idx, {
+                  quantity: Math.max(1, Number(e.target.value) || 1),
+                })
+              }
+            />
+            <button
+              type="button"
+              className="icon-button"
+              disabled={lines.length === 1}
+              aria-label="Remove product line"
+              onClick={() => removeLine(idx)}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </Form>
+  );
+}
+
 export function OrderManagement({
   data: d,
   session: s,
@@ -72,20 +212,32 @@ export function OrderManagement({
     d.products.find((p) => p.id === id)?.name ?? '—';
   const plantName = (id: string) =>
     d.plants.find((p) => p.id === id)?.city ?? '—';
+  const productsSummary = (o: CustomerOrder) => {
+    const lines = orderLines(o);
+    const first = productName(lines[0].productId);
+    return lines.length > 1 ? `${first} + ${lines.length - 1} more` : first;
+  };
 
   const bomRequirements = (o: CustomerOrder) => {
-    const bom = d.boms.find((b) => b.productId === o.productId);
-    if (!bom) return [];
-    return bom.items.map((item) => {
-      const comp = d.components.find((c) => c.id === item.componentId);
-      const inv = inventory(d, o.plantId, item.componentId);
-      const required = o.quantity * item.perUnit;
+    const aggregated = new Map<string, number>();
+    for (const line of orderLines(o)) {
+      const bom = d.boms.find((b) => b.productId === line.productId);
+      if (!bom) continue;
+      for (const item of bom.items) {
+        aggregated.set(
+          item.componentId,
+          (aggregated.get(item.componentId) ?? 0) + line.quantity * item.perUnit,
+        );
+      }
+    }
+    return [...aggregated.entries()].map(([componentId, required]) => {
+      const comp = d.components.find((c) => c.id === componentId);
+      const inv = inventory(d, o.plantId, componentId);
       const covered = inv.available + inv.incoming;
       const shortfall = Math.max(0, required - covered);
       return {
-        componentId: item.componentId,
-        name: comp?.name ?? item.componentId,
-        perUnit: item.perUnit,
+        componentId,
+        name: comp?.name ?? componentId,
         required,
         available: inv.available,
         incoming: inv.incoming,
@@ -110,76 +262,21 @@ export function OrderManagement({
     };
   });
 
-  const addOrder = (vals: Record<string, string>) => {
-    const qty = Math.max(1, Number(vals.quantity) || 1);
-    const newOrder: CustomerOrder = {
-      id: uid(),
-      number: `ORD-2026-${106 + orders.length}`,
-      type: (vals.type as CustomerOrder['type']) || 'Customer Order',
-      customer: vals.customer.trim() || 'Internal Production Line',
-      plantId: vals.plantId,
-      productId: vals.productId,
-      quantity: qty,
-      orderDate: d.day,
-      targetDate: vals.targetDate || d.day,
-      priority: (vals.priority as CustomerOrder['priority']) || 'Standard',
-      status: 'Confirmed',
-    };
-    useTower.setState((state) => ({
-      data: {
-        ...state.data,
-        customerOrders: [newOrder, ...(state.data.customerOrders ?? [])],
-      },
-    }));
-  };
-
   return (
     <>
       <PageTitle
         title="Order Management"
-        description="Capture customer and internal demand, explode BOM component requirements, and track fulfillment."
+        description="Capture customer and internal demand across multiple products, explode BOM component requirements, and track fulfillment."
       >
         {(canAct(s, 'order') || canAct(s, 'bom')) && (
           <button
             className="button primary"
             onClick={() =>
               editor.show('Create demand order', (end) => (
-                <Form
-                  fields={[
-                    selectField(
-                      'type',
-                      'Order type',
-                      options([...orderTypes]),
-                    ),
-                    field('customer', 'Customer / internal line', 'text'),
-                    selectField(
-                      'plantId',
-                      'Delivery plant',
-                      entities(d.plants),
-                    ),
-                    selectField('productId', 'Product', entities(d.products)),
-                    field('quantity', 'Order quantity', 'number'),
-                    field('targetDate', 'Target delivery date', 'date'),
-                    selectField(
-                      'priority',
-                      'Priority',
-                      options(['Standard', 'High', 'Urgent']),
-                    ),
-                  ]}
-                  initial={{
-                    type: 'Customer Order',
-                    customer: '',
-                    plantId: d.plants[0]?.id ?? '',
-                    productId: d.products[0]?.id ?? '',
-                    quantity: '50',
-                    targetDate: d.day,
-                    priority: 'High',
-                  }}
-                  onClose={end}
-                  onSave={(f) => {
-                    addOrder(f);
-                    return true;
-                  }}
+                <DemandOrderForm
+                  d={d}
+                  ordersCount={orders.length}
+                  close={end}
                 />
               ))
             }
@@ -196,7 +293,11 @@ export function OrderManagement({
         </div>
         <div>
           <span>Total units ordered</span>
-          <strong>{number(sum(rows, (r) => r.quantity))}</strong>
+          <strong>
+            {number(
+              sum(rows, (r) => sum(orderLines(r), (l) => l.quantity)),
+            )}
+          </strong>
         </div>
         <div>
           <span>Ready for assembly</span>
@@ -254,7 +355,7 @@ export function OrderManagement({
 
         <Panel
           title="BOM component coverage"
-          description="Covered vs shortfall component units per order"
+          description="Aggregated covered vs shortfall component units per order"
         >
           <div className="chart-body">
             {demandBreakdown.length ? (
@@ -329,9 +430,12 @@ export function OrderManagement({
           { title: 'Order no.', value: (o) => o.number },
           { title: 'Type', value: (o) => o.type },
           { title: 'Customer / Line', value: (o) => o.customer },
-          { title: 'Product', value: (o) => productName(o.productId) },
+          { title: 'Products', value: (o) => productsSummary(o) },
           { title: 'Plant', value: (o) => plantName(o.plantId) },
-          { title: 'Qty', value: (o) => o.quantity },
+          {
+            title: 'Total Qty',
+            value: (o) => sum(orderLines(o), (l) => l.quantity),
+          },
           {
             title: 'Target date',
             value: (o) => o.targetDate,
@@ -358,8 +462,11 @@ export function OrderManagement({
         >
           <Details
             items={[
-              ['Product', productName(selected.productId)],
-              ['Quantity', number(selected.quantity)],
+              ['Products', `${orderLines(selected).length} product line(s)`],
+              [
+                'Total quantity',
+                number(sum(orderLines(selected), (l) => l.quantity)),
+              ],
               ['Plant', plantName(selected.plantId)],
               ['Order date', dateLabel(selected.orderDate)],
               ['Target date', dateLabel(selected.targetDate)],
@@ -368,8 +475,31 @@ export function OrderManagement({
             ]}
           />
           <Panel
-            title="BOM component requirements"
-            description="Auto-calculated from product Bill of Materials vs plant stock"
+            title="Ordered products"
+            description="Products and quantities included in this order"
+          >
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Quantity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orderLines(selected).map((line, i) => (
+                    <tr key={`${line.productId}-${i}`}>
+                      <td>{productName(line.productId)}</td>
+                      <td>{number(line.quantity)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+          <Panel
+            title="Aggregated BOM component requirements"
+            description="Combined component demand across all ordered products vs plant stock"
           >
             <div className="table-scroll">
               <table>
@@ -377,7 +507,6 @@ export function OrderManagement({
                   <tr>
                     {[
                       'Component',
-                      'Per unit',
                       'Required',
                       'Available',
                       'Incoming',
@@ -391,7 +520,6 @@ export function OrderManagement({
                   {bomRequirements(selected).map((req) => (
                     <tr key={req.componentId}>
                       <td>{req.name}</td>
-                      <td>{req.perUnit}</td>
                       <td>{number(req.required)}</td>
                       <td>{number(req.available)}</td>
                       <td>{number(req.incoming)}</td>

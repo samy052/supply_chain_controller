@@ -93,7 +93,14 @@ export function indexWorkspaceDocs(d: Data): IndexedDoc[] {
   }
 
   for (const co of d.customerOrders ?? []) {
-    const prod = d.products.find((p) => p.id === co.productId)?.name ?? '';
+    const lines = co.items?.length
+      ? co.items
+      : [{ productId: co.productId, quantity: co.quantity }];
+    const prodNames = lines
+      .map((l) => d.products.find((p) => p.id === l.productId)?.name ?? '')
+      .filter(Boolean)
+      .join(', ');
+    const totalQty = sum(lines, (l) => l.quantity);
     const plant = d.plants.find((p) => p.id === co.plantId)?.city ?? '';
     docs.push({
       id: `co-${co.id}`,
@@ -101,8 +108,8 @@ export function indexWorkspaceDocs(d: Data): IndexedDoc[] {
       module: 'Order Management',
       href: `/customer-orders/?record=${co.id}`,
       tag: co.status,
-      keywords: `order customer demand bom fulfillment ${co.number} ${co.customer} ${co.type} ${co.status} ${prod} ${plant}`,
-      summary: `${co.type} ${co.number} for ${co.customer}: ${co.quantity} units of ${prod} at ${plant}, priority ${co.priority}, status "${co.status}", target ${co.targetDate}.`,
+      keywords: `order customer demand bom fulfillment ${co.number} ${co.customer} ${co.type} ${co.status} ${prodNames} ${plant}`,
+      summary: `${co.type} ${co.number} for ${co.customer}: ${totalQty} units (${prodNames}) at ${plant}, priority ${co.priority}, status "${co.status}", target ${co.targetDate}.`,
     });
   }
 
