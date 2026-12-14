@@ -45,7 +45,7 @@ import {
   shipmentRisk,
   sum,
 } from '@/lib/calculations';
-import { canRead } from '@/lib/navigation';
+import { canRead, isVendor } from '@/lib/navigation';
 import { dateAt } from '@/lib/seed';
 import type { Data, Session } from '@/lib/model';
 import {
@@ -298,19 +298,38 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const m = useMemo(() => kpis(d), [d]);
   const flows = useMemo(() => pipeline(d), [d]);
   const risks = useMemo(() => exceptions(d).filter((e) => e.active), [d]);
-  const totalStock = sum(d.stock, (s) => s.opening);
+  const activeVendorId = isVendor(session.role)
+    ? session.vendorId
+    : filters.vendor || undefined;
+  const isVendorView = Boolean(activeVendorId);
+  const vendorScore = activeVendorId ? scorecard(d, activeVendorId) : null;
+  const totalStock = isVendorView ? 0 : sum(d.stock, (s) => s.opening);
   const totalProduced = sum(d.batches, (b) => b.produced);
-  const totalReserved = sum(d.reservations, (r) =>
-    sum(r.items, (i) => i.quantity),
+  const totalReserved = isVendorView
+    ? 0
+    : sum(d.reservations, (r) => sum(r.items, (i) => i.quantity));
+  const vendorHold = sum(
+    d.inspections.filter(
+      (q) => !['Quality Passed', 'Released'].includes(q.status),
+    ),
+    (q) => Math.max(0, q.inspected - q.accepted),
   );
   const totalPipelineUnits = sum(flows, (f) => f[mode]);
-  const inventoryMix = [
-    { name: 'On-Hand Stock', value: totalStock, color: '#2b61e6' },
-    { name: 'WIP Production', value: m.production, color: '#16a34a' },
-    { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
-    { name: 'Reserved', value: totalReserved, color: '#eab308' },
-  ];
-  const inventoryTotal = sum(inventoryMix, (x) => x.value);
+  const inventoryMix = isVendorView
+    ? [
+        { name: 'WIP Production', value: m.production, color: '#16a34a' },
+        { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
+        { name: 'QC Pending / Hold', value: vendorHold, color: '#eab308' },
+      ]
+    : [
+        { name: 'On-Hand Stock', value: totalStock, color: '#2b61e6' },
+        { name: 'WIP Production', value: m.production, color: '#16a34a' },
+        { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
+        { name: 'Reserved', value: totalReserved, color: '#eab308' },
+      ];
+  const inventoryTotal = isVendorView
+    ? m.production + m.ready
+    : sum(inventoryMix, (x) => x.value);
   const inTransitCount = d.shipments.filter(
     (s) => !['Delivered', 'Cancelled'].includes(s.status),
   ).length;
@@ -394,11 +413,13 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
       value: number(inventoryTotal),
       delta: '+8.4%',
       up: true,
-      sub: 'On-hand, WIP & ready units',
+      sub: isVendorView
+        ? 'Vendor WIP & ready units'
+        : 'On-hand, WIP & ready units',
       color: 'blue' as const,
       sparkColor: '#2b61e6',
       icon: PackageCheck,
-      path: 'inventory',
+      path: isVendorView ? 'finished-goods' : 'inventory',
       series: buildTrendSeries(
         inventoryTotal,
         1,
@@ -448,17 +469,25 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
     },
     {
       key: 'readiness',
-      title: 'Assembly Readiness',
-      value: `${m.readiness}%`,
-      delta: m.readiness >= 75 ? '+4.6%' : '-2.8%',
-      up: m.readiness >= 75,
-      sub: `${m.critical} critical risks active`,
+      title: isVendorView ? 'Vendor Score' : 'Assembly Readiness',
+      value: isVendorView
+        ? `${vendorScore?.score ?? m.score}/100`
+        : `${m.readiness}%`,
+      delta: isVendorView
+        ? `${vendorScore?.quality ?? 0}% QC`
+        : m.readiness >= 75
+          ? '+4.6%'
+          : '-2.8%',
+      up: isVendorView ? (vendorScore?.score ?? 0) >= 80 : m.readiness >= 75,
+      sub: isVendorView
+        ? `${m.critical} critical risks active`
+        : `${m.critical} critical risks active`,
       color: 'indigo' as const,
       sparkColor: '#4f46e5',
       icon: Gauge,
-      path: 'assembly-readiness',
+      path: isVendorView ? 'purchase-orders' : 'assembly-readiness',
       series: buildTrendSeries(
-        m.readiness,
+        isVendorView ? (vendorScore?.score ?? m.score) : m.readiness,
         4,
         sparkFrame === '7D'
           ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
