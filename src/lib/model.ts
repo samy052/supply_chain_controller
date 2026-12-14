@@ -417,6 +417,44 @@ export interface Settings {
   weights: [number, number, number, number];
   notificationRules: WorkflowRule[];
 }
+export interface CustomerOrder {
+  id: string;
+  number: string;
+  type: 'Customer Order' | 'Internal Demand';
+  customer: string;
+  plantId: string;
+  productId: string;
+  quantity: number;
+  orderDate: string;
+  targetDate: string;
+  priority: 'Standard' | 'High' | 'Urgent';
+  status:
+    | 'Draft'
+    | 'Confirmed'
+    | 'In Fulfillment'
+    | 'Ready for Assembly'
+    | 'Dispatched'
+    | 'Shortage Risk';
+}
+export interface RawMaterialBatch {
+  id: string;
+  batchNo: string;
+  materialCode: string;
+  materialName: string;
+  category: string;
+  vendorId: string;
+  componentId: string;
+  productionBatchId?: string;
+  unit: 'kg' | 'tonnes' | 'metres' | 'litres';
+  required: number;
+  procured: number;
+  available: number;
+  reserved: number;
+  consumed: number;
+  rejected: number;
+  qualityStatus: 'Passed' | 'Pending' | 'Failed';
+  receivedDate: string;
+}
 export interface Data {
   day: string;
   initializedDay?: string;
@@ -428,6 +466,8 @@ export interface Data {
   components: Component[];
   products: Product[];
   boms: BillOfMaterials[];
+  customerOrders?: CustomerOrder[];
+  rawMaterials?: RawMaterialBatch[];
   orders: PurchaseOrder[];
   batches: ProductionBatch[];
   inspections: QualityInspection[];

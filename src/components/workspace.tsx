@@ -7,9 +7,11 @@ import { Analytics, Performance, Reports } from './analytics';
 import { DemoCenter } from './demo-center';
 import { Inventory, Receipts, Shipments } from './logistics';
 import { FinishedGoods, Production, Quality } from './manufacturing';
+import { OrderManagement } from './order-management';
 import { Activity, Exceptions, Notifications } from './operations';
 import { Assembly, Bom } from './planning';
 import { PurchaseOrders, Vendors } from './procurement';
+import { RawMaterials } from './raw-materials';
 import { useQuery } from './common';
 import type { WorkspaceProps } from './record-tools';
 
@@ -29,10 +31,14 @@ function RoutedWorkspace({
     close: () => update('record', ''),
   };
   switch (page) {
+    case 'customer-orders':
+      return <OrderManagement {...props} />;
     case 'vendors':
       return <Vendors {...props} />;
     case 'purchase-orders':
       return <PurchaseOrders {...props} />;
+    case 'raw-materials':
+      return <RawMaterials {...props} />;
     case 'production':
     case 'milestones':
       return <Production {...props} />;
