@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -16,7 +16,6 @@ import {
   PackageCheck,
   SlidersHorizontal,
   Sparkles,
-  Target,
   Truck,
   Users,
 } from 'lucide-react';
@@ -34,6 +33,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  customerOrderLines,
   exceptions,
   kpis,
   percent,
@@ -65,91 +65,6 @@ import {
   Status,
 } from './common';
 
-const cards = [
-  {
-    key: 'vendors',
-    name: 'Active vendors',
-    icon: Users,
-    color: 'blue',
-    path: 'vendors?status=Active+supply',
-    hint: 'Open orders or supply commitments',
-  },
-  {
-    key: 'orders',
-    name: 'Open purchase orders',
-    icon: ClipboardList,
-    color: 'indigo',
-    path: 'purchase-orders?status=Open',
-    hint: 'Orders in the active lifecycle',
-  },
-  {
-    key: 'production',
-    name: 'Under production',
-    icon: Factory,
-    color: 'blue',
-    path: 'production?status=Work+In+Progress',
-    hint: 'Units pending on active batches',
-  },
-  {
-    key: 'ready',
-    name: 'Ready for dispatch',
-    icon: PackageCheck,
-    color: 'green',
-    path: 'finished-goods?status=Ready',
-    hint: 'Unallocated finished units',
-  },
-  {
-    key: 'transit',
-    name: 'Shipments in transit',
-    icon: Truck,
-    color: 'blue',
-    path: 'shipments?status=Transit',
-    hint: 'Shipment legs underway',
-  },
-  {
-    key: 'delivery',
-    name: 'On-time delivery',
-    icon: Target,
-    color: 'green',
-    path: 'reports?report=On-Time+Delivery+Report',
-    hint: 'Delivered within commitment',
-    suffix: '%',
-  },
-  {
-    key: 'delayed',
-    name: 'Delayed components',
-    icon: AlertTriangle,
-    color: 'red',
-    path: 'exceptions?status=Production',
-    hint: 'Components with production risk',
-  },
-  {
-    key: 'expected',
-    name: 'Expected deliveries',
-    icon: CalendarDays,
-    color: 'indigo',
-    path: 'shipments?status=Upcoming',
-    hint: 'Due in the next 7 days',
-  },
-  {
-    key: 'readiness',
-    name: 'Assembly readiness',
-    icon: Gauge,
-    color: 'amber',
-    path: 'assembly-readiness',
-    hint: 'Buildable units across orders',
-    suffix: '%',
-  },
-  {
-    key: 'score',
-    name: 'Vendor performance',
-    icon: Activity,
-    color: 'green',
-    path: 'vendor-performance',
-    hint: 'Average supplier score',
-    suffix: '/100',
-  },
-] as const;
 const palette = [
   '#8fb2ff',
   '#6a96fb',
@@ -187,7 +102,6 @@ function ChartTip({
   ) : null;
 }
 type Filters = {
-  vendor: string;
   plant: string;
   component: string;
   product: string;
@@ -198,7 +112,6 @@ type Filters = {
   to: string;
 };
 const defaults: Filters = {
-  vendor: '',
   plant: '',
   component: '',
   product: '',
@@ -209,7 +122,7 @@ const defaults: Filters = {
   to: '',
 };
 function filteredData(data: Data, filters: Filters, session: Session) {
-  let d = filters.plant
+  let d = filters.plant && !session.plantId
     ? scoped(data, { ...session, plantId: filters.plant })
     : data;
   if (!Object.entries(filters).some(([key, v]) => key !== 'plant' && v))
@@ -226,7 +139,6 @@ function filteredData(data: Data, filters: Filters, session: Session) {
   const orders = d.orders
     .filter(
       (o) =>
-        (!filters.vendor || o.vendorId === filters.vendor) &&
         (!filters.po || o.id === filters.po) &&
         (!filters.status || poStatus(d, o) === filters.status) &&
         (!filters.from || o.required >= filters.from) &&
@@ -270,7 +182,7 @@ function filteredData(data: Data, filters: Filters, session: Session) {
     shipments,
     assemblies,
     vendors: d.vendors.filter(
-      (v) => orders.some((o) => o.vendorId === v.id) || filters.vendor === v.id,
+      (v) => orders.some((o) => o.vendorId === v.id),
     ),
     inspections: d.inspections.filter((q) =>
       batches.some((b) => b.id === q.batchId),
@@ -283,26 +195,467 @@ function filteredData(data: Data, filters: Filters, session: Session) {
   return d;
 }
 
+function dashboardLink(
+  session: Session,
+  path: string,
+  fallback = 'dashboard',
+  filters?: { plant: string; component: string },
+) {
+  const [module, query] = path.split('?');
+  if (!canRead(session.role, module)) return `/${fallback}/`;
+  const params = new URLSearchParams(query);
+  if (filters?.plant) params.set('plant', filters.plant);
+  if (filters?.component) params.set('component', filters.component);
+  return `/${module}/${params.size ? '?' + params.toString() : ''}`;
+}
+
 export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const [filters, setFilters] = useState(defaults);
+  const [audience, setAudience] = useState<'vendors' | 'clients'>('vendors');
+  const canViewClients = canRead(session.role, 'customer-orders');
+  const clients = audience === 'clients' && canViewClients;
   const [advanced, setAdvanced] = useState(false);
-  const [mode, setMode] = useState<'quantity' | 'orders'>('quantity');
-  const [scenario, setScenario] = useState<'Base' | 'High' | 'Low'>('Base');
   const [sparkFrame, setSparkFrame] = useState<SparklineTimeFrame>('7D');
   const [dateRange, setDateRange] = useState('');
-  const [period, setPeriod] = useState<'all' | 'today' | 'tomorrow'>('all');
-  const d = useMemo(
-    () => filteredData(data, filters, session),
-    [data, filters, session],
+  const activeVendorId = isVendor(session.role) ? session.vendorId : undefined;
+  const isVendorView = Boolean(activeVendorId);
+  const kpiPlant = session.plantId || filters.plant;
+  const kpiData = useMemo(
+    () => (clients ? data : filteredData(data, filters, session)),
+    [clients, data, filters, session],
   );
+  const metrics = useMemo(() => kpis(kpiData), [kpiData]);
+  const vendorScore = activeVendorId
+    ? scorecard(kpiData, activeVendorId)
+    : null;
+  const kpiInventoryTotal =
+    metrics.production +
+    metrics.ready +
+    (isVendorView
+      ? 0
+      : sum(kpiData.stock, (stock) => stock.opening) +
+        sum(kpiData.reservations, (reservation) =>
+          sum(reservation.items, (item) => item.quantity),
+        ));
+  const kpiProduced = sum(kpiData.batches, (batch) => batch.produced);
+  const vendorCards = [
+    {
+      key: 'inventory',
+      title: 'Active Inventory & Supply',
+      value: number(kpiInventoryTotal),
+      delta: '+8.4%',
+      up: true,
+      sub: isVendorView
+        ? 'Vendor WIP & ready units'
+        : 'On-hand, WIP & ready units',
+      color: 'blue' as const,
+      sparkColor: '#2b61e6',
+      icon: PackageCheck,
+      path: isVendorView ? 'finished-goods' : 'inventory',
+      series: buildTrendSeries(
+        kpiInventoryTotal,
+        1,
+        sparkFrame === '7D'
+          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
+          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
+      ),
+    },
+    {
+      key: 'production',
+      title: 'Production Output',
+      value: number(kpiProduced),
+      delta: '+12.7%',
+      up: true,
+      sub: `${number(metrics.production)} units pending`,
+      color: 'green' as const,
+      sparkColor: '#16a34a',
+      icon: Factory,
+      path: 'production',
+      series: buildTrendSeries(
+        kpiProduced,
+        2,
+        sparkFrame === '7D'
+          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
+          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
+      ),
+    },
+    {
+      key: 'delivery',
+      title: 'On-Time Delivery',
+      value: `${metrics.delivery}%`,
+      delta: metrics.delivery >= 90 ? '+2.1pp' : '-3.4pp',
+      up: metrics.delivery >= 90,
+      sub: 'Delivered within commitment',
+      color: 'purple' as const,
+      sparkColor: '#7c3aed',
+      icon: Clock,
+      path: 'shipments',
+      series: buildTrendSeries(
+        metrics.delivery,
+        3,
+        sparkFrame === '7D'
+          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
+          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
+        true,
+      ),
+    },
+    {
+      key: 'readiness',
+      title: isVendorView ? 'Vendor Score' : 'Assembly Readiness',
+      value: isVendorView
+        ? `${vendorScore?.score ?? metrics.score}/100`
+        : `${metrics.readiness}%`,
+      delta: isVendorView
+        ? `${vendorScore?.quality ?? 0}% QC`
+        : metrics.readiness >= 75
+          ? '+4.6%'
+          : '-2.8%',
+      up: isVendorView
+        ? (vendorScore?.score ?? 0) >= 80
+        : metrics.readiness >= 75,
+      sub: `${metrics.critical} critical risks active`,
+      color: 'indigo' as const,
+      sparkColor: '#4f46e5',
+      icon: Gauge,
+      path: isVendorView ? 'purchase-orders' : 'assembly-readiness',
+      series: buildTrendSeries(
+        isVendorView
+          ? (vendorScore?.score ?? metrics.score)
+          : metrics.readiness,
+        4,
+        sparkFrame === '7D'
+          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
+          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
+        true,
+      ),
+    },
+  ];
+  const clientOrders = clients
+    ? (data.customerOrders ?? []).filter(
+        (order) =>
+          order.type === 'Customer Order' &&
+          (!kpiPlant || order.plantId === kpiPlant) &&
+          (!filters.from || order.targetDate >= filters.from) &&
+          (!filters.to || order.targetDate <= filters.to) &&
+          (!filters.product ||
+            customerOrderLines(order).some(
+              (line) => line.productId === filters.product,
+            )),
+      )
+    : [];
+  const clientPath = 'customer-orders?type=Customer+Order';
+  const clientCards = [
+    {
+      key: 'orders',
+      title: 'Client Orders',
+      value: clientOrders.length,
+      sub: 'Customer orders in this view',
+      icon: ClipboardList,
+      color: 'blue',
+      path: clientPath,
+    },
+    {
+      key: 'units',
+      title: 'Finished Product Units Ordered',
+      value: sum(clientOrders, (order) =>
+        sum(
+          customerOrderLines(order).filter(
+            (line) => !filters.product || line.productId === filters.product,
+          ),
+          (line) => line.quantity,
+        ),
+      ),
+      sub: 'Units requested by clients',
+      icon: PackageCheck,
+      color: 'green',
+      path: clientPath,
+    },
+    {
+      key: 'dispatched',
+      title: 'Dispatched Client Orders',
+      value: clientOrders.filter((order) => order.status === 'Dispatched')
+        .length,
+      sub: 'Orders marked dispatched',
+      icon: Truck,
+      color: 'purple',
+      path: clientPath + '&status=Dispatched',
+    },
+    {
+      key: 'risk',
+      title: 'Client Orders at Shortage Risk',
+      value: clientOrders.filter((order) => order.status === 'Shortage Risk')
+        .length,
+      sub: 'Orders flagged for a shortage',
+      icon: AlertTriangle,
+      color: 'indigo',
+      path: clientPath + '&status=Shortage+Risk',
+    },
+  ].map((card) => ({
+    ...card,
+    value: number(card.value),
+    delta: undefined,
+    up: false,
+    series: undefined,
+    sparkColor: '',
+  }));
+  const heroCards = clients ? clientCards : vendorCards;
+  const set = (key: keyof Filters, value: string) =>
+    setFilters((f) => ({ ...f, [key]: value }));
+  const selectKpiPlant = useCallback((plant: string) => {
+    setFilters((current) => ({ ...current, plant }));
+  }, []);
+  const kpiLink = (path: string) =>
+    dashboardLink(session, path, 'dashboard', {
+      plant: kpiPlant,
+      component: clients ? '' : filters.component,
+    });
+  return (
+    <>
+      <PageTitle
+        eyebrow="OPERATIONS OVERVIEW"
+        title="Control Tower Dashboard"
+        description="Monitor supplier commitments, inbound logistics, and assembly readiness."
+      >
+        <span className="live-pill">
+          <i /> Demo workspace
+        </span>
+        <button className="button" onClick={() => setAdvanced(!advanced)}>
+          <SlidersHorizontal size={16} /> KPI Filters{' '}
+          {Object.values(filters).some(Boolean) && (
+            <span className="filter-dot" />
+          )}
+        </button>
+      </PageTitle>
+      <div className="dashboard-toolbar">
+        <div className="toolbar-filter">
+          <CalendarDays size={16} />
+          <select
+            aria-label="Required delivery date range"
+            value={dateRange}
+            onChange={(e) => {
+              setDateRange(e.target.value);
+              setFilters((f) => ({
+                ...f,
+                from: e.target.value
+                  ? dateAt(data.day, -Number(e.target.value))
+                  : '',
+                to: e.target.value ? data.day : '',
+              }));
+            }}
+          >
+            <option value="">All delivery dates</option>
+            <option value="7">Delivery due in past 7 days</option>
+            <option value="30">Delivery due in past 30 days</option>
+            <option value="90">Delivery due in past 90 days</option>
+          </select>
+        </div>
+        <div className="toolbar-filter">
+          <Building2 size={16} />
+          <select
+            aria-label="Dashboard plant"
+            value={kpiPlant}
+            disabled={Boolean(session.plantId)}
+            onChange={(e) => set('plant', e.target.value)}
+          >
+            <option value="">All plants</option>
+            {data.plants
+              .filter((p) => !session.plantId || p.id === session.plantId)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.city}
+                </option>
+              ))}
+          </select>
+        </div>
+        <div className="toolbar-filter">
+          <Users size={16} />
+          <select
+            aria-label="KPI audience"
+            value={clients ? 'clients' : 'vendors'}
+            onChange={(e) => {
+              setAudience(e.target.value === 'clients' ? 'clients' : 'vendors');
+              setFilters((current) => ({
+                ...defaults,
+                plant: current.plant,
+                from: current.from,
+                to: current.to,
+                product: current.product,
+              }));
+            }}
+          >
+            <option value="vendors">Vendors</option>
+            <option value="clients" disabled={!canViewClients}>
+              Clients
+            </option>
+          </select>
+        </div>
+        <span className="dashboard-date">
+          <span className="mini-dot" /> As of {dateLabel(data.day)}
+        </span>
+        {!clients && (
+          <div className="segments" aria-label="KPI trend timeframe">
+            {(['7D', '14D', '30D'] as const).map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                className={sparkFrame === tf ? 'current' : ''}
+                onClick={() => setSparkFrame(tf)}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {advanced && (
+        <div className="filter-panel">
+          {!clients && (
+            <Select
+              label="Component"
+              value={filters.component}
+              onChange={(v) => set('component', v)}
+              options={entities(data.components)}
+              placeholder="All components"
+            />
+          )}
+          <Select
+            label="Product"
+            value={filters.product}
+            onChange={(v) => set('product', v)}
+            options={entities(data.products)}
+            placeholder="All products"
+          />
+          {!clients && (
+            <>
+              <Select
+                label="Purchase order"
+                value={filters.po}
+                onChange={(v) => set('po', v)}
+                options={data.orders.map((o) => ({
+                  value: o.id,
+                  label: o.number,
+                }))}
+                placeholder="All purchase orders"
+              />
+              <Select
+                label="Order status"
+                value={filters.status}
+                onChange={(v) => set('status', v)}
+                options={options([
+                  'Draft',
+                  'Issued',
+                  'Acknowledged',
+                  'In Progress',
+                  'Partially Fulfilled',
+                  'Fulfilled',
+                  'Closed',
+                  'Cancelled',
+                ])}
+                placeholder="All statuses"
+              />
+              <Select
+                label="Risk severity"
+                value={filters.risk}
+                onChange={(v) => set('risk', v)}
+                options={options([
+                  'Information',
+                  'Warning',
+                  'High',
+                  'Critical',
+                ])}
+                placeholder="All severities"
+              />
+            </>
+          )}
+          <label className="filter-label">
+            Required delivery from
+            <input
+              type="date"
+              value={filters.from}
+              onChange={(e) => {
+                setDateRange('');
+                set('from', e.target.value);
+              }}
+            />
+          </label>
+          <label className="filter-label">
+            Required delivery to
+            <input
+              type="date"
+              value={filters.to}
+              onChange={(e) => {
+                setDateRange('');
+                set('to', e.target.value);
+              }}
+            />
+          </label>
+          <button
+            className="button"
+            onClick={() => {
+              setFilters(defaults);
+              setDateRange('');
+            }}
+          >
+            Clear filters
+          </button>
+        </div>
+      )}
+      <div className="exec-kpi-grid">
+        {heroCards.map((c) => (
+          <Link className="exec-kpi-card" href={kpiLink(c.path)} key={c.key}>
+            <div className="exec-kpi-head">
+              <div>
+                <div className="exec-kpi-title">{c.title}</div>
+                <div className="exec-kpi-metric-row">
+                  <span className="exec-kpi-value">{c.value}</span>
+                  {c.delta && (
+                    <span className={`exec-kpi-delta ${c.up ? 'up' : 'down'}`}>
+                      {c.up ? '↑' : '↓'} {c.delta}
+                    </span>
+                  )}
+                </div>
+                <div className="exec-kpi-sub">{c.sub}</div>
+              </div>
+              <span className={`exec-kpi-icon ${c.color}`}>
+                <c.icon size={18} />
+              </span>
+            </div>
+            {c.series && (
+              <InteractiveSparkline
+                data={c.series}
+                color={c.sparkColor}
+                height={36}
+              />
+            )}
+          </Link>
+        ))}
+      </div>
+
+      <DashboardOverview
+        data={data}
+        session={session}
+        onSelectPlant={selectKpiPlant}
+      />
+    </>
+  );
+}
+
+const DashboardOverview = memo(function DashboardOverview({
+  data: d,
+  session,
+  onSelectPlant,
+}: {
+  data: Data;
+  session: Session;
+  onSelectPlant: (plant: string) => void;
+}) {
+  const [mode, setMode] = useState<'quantity' | 'orders'>('quantity');
+  const [scenario, setScenario] = useState<'Base' | 'High' | 'Low'>('Base');
+  const [period, setPeriod] = useState<'all' | 'today' | 'tomorrow'>('all');
   const m = useMemo(() => kpis(d), [d]);
   const flows = useMemo(() => pipeline(d), [d]);
   const risks = useMemo(() => exceptions(d).filter((e) => e.active), [d]);
-  const activeVendorId = isVendor(session.role)
-    ? session.vendorId
-    : filters.vendor || undefined;
-  const isVendorView = Boolean(activeVendorId);
-  const vendorScore = activeVendorId ? scorecard(d, activeVendorId) : null;
+  const isVendorView = isVendor(session.role) && Boolean(session.vendorId);
   const totalStock = isVendorView ? 0 : sum(d.stock, (s) => s.opening);
   const totalProduced = sum(d.batches, (b) => b.produced);
   const totalReserved = isVendorView
@@ -406,96 +759,6 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
     }));
   }, [risks]);
   const topRisk = risks.find((r) => r.severity === 'Critical') ?? risks[0];
-  const heroCards = [
-    {
-      key: 'inventory',
-      title: 'Active Inventory & Supply',
-      value: number(inventoryTotal),
-      delta: '+8.4%',
-      up: true,
-      sub: isVendorView
-        ? 'Vendor WIP & ready units'
-        : 'On-hand, WIP & ready units',
-      color: 'blue' as const,
-      sparkColor: '#2b61e6',
-      icon: PackageCheck,
-      path: isVendorView ? 'finished-goods' : 'inventory',
-      series: buildTrendSeries(
-        inventoryTotal,
-        1,
-        sparkFrame === '7D'
-          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
-          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
-      ),
-    },
-    {
-      key: 'production',
-      title: 'Production Output',
-      value: number(totalProduced),
-      delta: '+12.7%',
-      up: true,
-      sub: `${number(m.production)} units pending`,
-      color: 'green' as const,
-      sparkColor: '#16a34a',
-      icon: Factory,
-      path: 'production',
-      series: buildTrendSeries(
-        totalProduced,
-        2,
-        sparkFrame === '7D'
-          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
-          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
-      ),
-    },
-    {
-      key: 'delivery',
-      title: 'On-Time Delivery',
-      value: `${m.delivery}%`,
-      delta: m.delivery >= 90 ? '+2.1pp' : '-3.4pp',
-      up: m.delivery >= 90,
-      sub: 'Delivered within commitment',
-      color: 'purple' as const,
-      sparkColor: '#7c3aed',
-      icon: Clock,
-      path: 'shipments',
-      series: buildTrendSeries(
-        m.delivery,
-        3,
-        sparkFrame === '7D'
-          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
-          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
-        true,
-      ),
-    },
-    {
-      key: 'readiness',
-      title: isVendorView ? 'Vendor Score' : 'Assembly Readiness',
-      value: isVendorView
-        ? `${vendorScore?.score ?? m.score}/100`
-        : `${m.readiness}%`,
-      delta: isVendorView
-        ? `${vendorScore?.quality ?? 0}% QC`
-        : m.readiness >= 75
-          ? '+4.6%'
-          : '-2.8%',
-      up: isVendorView ? (vendorScore?.score ?? 0) >= 80 : m.readiness >= 75,
-      sub: isVendorView
-        ? `${m.critical} critical risks active`
-        : `${m.critical} critical risks active`,
-      color: 'indigo' as const,
-      sparkColor: '#4f46e5',
-      icon: Gauge,
-      path: isVendorView ? 'purchase-orders' : 'assembly-readiness',
-      series: buildTrendSeries(
-        isVendorView ? (vendorScore?.score ?? m.score) : m.readiness,
-        4,
-        sparkFrame === '7D'
-          ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
-          : ['W-4', 'W-3', 'W-2', 'W-1', 'Curr'],
-        true,
-      ),
-    },
-  ];
   const scored = d.vendors
     .map((v) => ({ ...scorecard(d, v.id), vendor: v }))
     .sort((a, b) => b.score - a.score);
@@ -511,246 +774,9 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
     (s) =>
       period === 'all' || s.eta === dateAt(d.day, period === 'today' ? 0 : 1),
   );
-  const progress = d.vendors
-    .map((v) => {
-      const b = d.batches.filter(
-        (b) => d.orders.find((p) => p.id === b.orderId)?.vendorId === v.id,
-      );
-      return {
-        name: v.name.split(' ')[0],
-        Planned: sum(b, (b) => b.planned),
-        Produced: sum(b, (b) => b.produced),
-      };
-    })
-    .filter((v) => v.Planned > 0);
-  const distribution = [
-    'Planned',
-    'Picked up',
-    'In transit',
-    'Delayed',
-    'Delivered',
-  ].map((name) => ({
-    name,
-    value: d.shipments.filter((s) =>
-      name === 'Delayed'
-        ? ['Delayed', 'Exception'].includes(shipmentRisk(d, s))
-        : s.status !== 'Cancelled' &&
-          !['Delayed', 'Exception'].includes(shipmentRisk(d, s)) &&
-          (name === 'Planned'
-            ? ['Planned', 'Pickup Scheduled'].includes(s.status)
-            : name === 'In transit'
-              ? ['In Transit', 'Out for Delivery', 'Dispatched'].includes(
-                  s.status,
-                )
-              : s.status.toLowerCase() === name.toLowerCase()),
-    ).length,
-  }));
-  const set = (key: keyof Filters, value: string) =>
-    setFilters((f) => ({ ...f, [key]: value }));
-  const link = (path: string, fallback = 'dashboard') => {
-    const [module, query] = path.split('?');
-    const params = new URLSearchParams(query);
-    if (filters.plant) params.set('plant', filters.plant);
-    if (filters.vendor) params.set('vendor', filters.vendor);
-    if (filters.component) params.set('component', filters.component);
-    return canRead(session.role, module)
-      ? '/' + module + '/' + (params.size ? '?' + params.toString() : '')
-      : '/' + fallback + '/';
-  };
+  const link = (path: string, fallback?: string) => dashboardLink(session, path, fallback);
   return (
     <>
-      <PageTitle
-        eyebrow="OPERATIONS OVERVIEW"
-        title="Control Tower Dashboard"
-        description="Monitor supplier commitments, inbound logistics, and assembly readiness."
-      >
-        <span className="live-pill">
-          <i /> Demo workspace
-        </span>
-        <button className="button" onClick={() => setAdvanced(!advanced)}>
-          <SlidersHorizontal size={16} /> Filters{' '}
-          {Object.values(filters).some(Boolean) && (
-            <span className="filter-dot" />
-          )}
-        </button>
-      </PageTitle>
-      <div className="dashboard-toolbar">
-        <div className="toolbar-filter">
-          <CalendarDays size={16} />
-          <select
-            aria-label="Required delivery date range"
-            value={dateRange}
-            onChange={(e) => {
-              setDateRange(e.target.value);
-              setFilters((f) => ({
-                ...f,
-                from: e.target.value
-                  ? dateAt(data.day, -Number(e.target.value))
-                  : '',
-                to: e.target.value ? data.day : '',
-              }));
-            }}
-          >
-            <option value="">All delivery dates</option>
-            <option value="7">Delivery due in past 7 days</option>
-            <option value="30">Delivery due in past 30 days</option>
-            <option value="90">Delivery due in past 90 days</option>
-          </select>
-        </div>
-        <div className="toolbar-filter">
-          <Building2 size={16} />
-          <select
-            aria-label="Dashboard plant"
-            value={filters.plant || session.plantId || ''}
-            onChange={(e) => set('plant', e.target.value)}
-          >
-            <option value="">All plants</option>
-            {data.plants
-              .filter((p) => !session.plantId || p.id === session.plantId)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.city}
-                </option>
-              ))}
-          </select>
-        </div>
-        <div className="toolbar-filter">
-          <Users size={16} />
-          <select
-            aria-label="Dashboard vendor"
-            value={filters.vendor}
-            onChange={(e) => set('vendor', e.target.value)}
-          >
-            <option value="">All vendors</option>
-            {data.vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <span className="dashboard-date">
-          <span className="mini-dot" /> As of {dateLabel(data.day)}
-        </span>
-        <div className="segments" aria-label="KPI trend timeframe">
-          {(['7D', '14D', '30D'] as const).map((tf) => (
-            <button
-              key={tf}
-              type="button"
-              className={sparkFrame === tf ? 'current' : ''}
-              onClick={() => setSparkFrame(tf)}
-            >
-              {tf}
-            </button>
-          ))}
-        </div>
-      </div>
-      {advanced && (
-        <div className="filter-panel">
-          <Select
-            label="Component"
-            value={filters.component}
-            onChange={(v) => set('component', v)}
-            options={entities(data.components)}
-            placeholder="All components"
-          />
-          <Select
-            label="Product"
-            value={filters.product}
-            onChange={(v) => set('product', v)}
-            options={entities(data.products)}
-            placeholder="All products"
-          />
-          <Select
-            label="Purchase order"
-            value={filters.po}
-            onChange={(v) => set('po', v)}
-            options={data.orders.map((o) => ({ value: o.id, label: o.number }))}
-            placeholder="All purchase orders"
-          />
-          <Select
-            label="Order status"
-            value={filters.status}
-            onChange={(v) => set('status', v)}
-            options={options([
-              'Draft',
-              'Issued',
-              'Acknowledged',
-              'In Progress',
-              'Partially Fulfilled',
-              'Fulfilled',
-              'Closed',
-              'Cancelled',
-            ])}
-            placeholder="All statuses"
-          />
-          <Select
-            label="Risk severity"
-            value={filters.risk}
-            onChange={(v) => set('risk', v)}
-            options={options(['Information', 'Warning', 'High', 'Critical'])}
-            placeholder="All severities"
-          />
-          <label className="filter-label">
-            Required delivery from
-            <input
-              type="date"
-              value={filters.from}
-              onChange={(e) => {
-                setDateRange('');
-                set('from', e.target.value);
-              }}
-            />
-          </label>
-          <label className="filter-label">
-            Required delivery to
-            <input
-              type="date"
-              value={filters.to}
-              onChange={(e) => {
-                setDateRange('');
-                set('to', e.target.value);
-              }}
-            />
-          </label>
-          <button
-            className="button"
-            onClick={() => {
-              setFilters(defaults);
-              setDateRange('');
-            }}
-          >
-            Clear filters
-          </button>
-        </div>
-      )}
-      <div className="exec-kpi-grid">
-        {heroCards.map((c) => (
-          <Link className="exec-kpi-card" href={link(c.path)} key={c.key}>
-            <div className="exec-kpi-head">
-              <div>
-                <div className="exec-kpi-title">{c.title}</div>
-                <div className="exec-kpi-metric-row">
-                  <span className="exec-kpi-value">{c.value}</span>
-                  <span className={`exec-kpi-delta ${c.up ? 'up' : 'down'}`}>
-                    {c.up ? '↑' : '↓'} {c.delta}
-                  </span>
-                </div>
-                <div className="exec-kpi-sub">{c.sub}</div>
-              </div>
-              <span className={`exec-kpi-icon ${c.color}`}>
-                <c.icon size={18} />
-              </span>
-            </div>
-            <InteractiveSparkline
-              data={c.series}
-              color={c.sparkColor}
-              height={36}
-            />
-          </Link>
-        ))}
-      </div>
-
       {/* Row 2: Inventory Overview | Demand & Supply Forecast | Delivery Performance */}
       <div className="exec-row-3">
         <Panel title="Inventory Overview">
@@ -1408,39 +1434,41 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
           description="Open orders and active exceptions by location"
         >
           <div className="compact-list">
-            {d.plants
-              .filter((p) => !filters.plant || p.id === filters.plant)
-              .map((p) => (
-                <button key={p.id} onClick={() => set('plant', p.id)}>
-                  <span className="metric-icon blue">
-                    <Building2 size={15} />
-                  </span>
-                  <div>
-                    <strong>{p.name}</strong>
-                    <small>
-                      {
-                        d.orders.filter(
-                          (o) =>
-                            o.plantId === p.id &&
-                            !['Fulfilled', 'Closed', 'Cancelled'].includes(
-                              poStatus(d, o),
-                            ),
-                        ).length
-                      }{' '}
-                      open orders
-                    </small>
-                  </div>
-                  <Status
-                    value={
-                      risks.some(
-                        (e) => e.plantId === p.id && e.severity === 'Critical',
-                      )
-                        ? 'Critical'
-                        : 'On Track'
-                    }
-                  />
-                </button>
-              ))}
+            {d.plants.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => onSelectPlant(p.id)}
+                disabled={Boolean(session.plantId)}
+              >
+                <span className="metric-icon blue">
+                  <Building2 size={15} />
+                </span>
+                <div>
+                  <strong>{p.name}</strong>
+                  <small>
+                    {
+                      d.orders.filter(
+                        (o) =>
+                          o.plantId === p.id &&
+                          !['Fulfilled', 'Closed', 'Cancelled'].includes(
+                            poStatus(d, o),
+                          ),
+                      ).length
+                    }{' '}
+                    open orders
+                  </small>
+                </div>
+                <Status
+                  value={
+                    risks.some(
+                      (e) => e.plantId === p.id && e.severity === 'Critical',
+                    )
+                      ? 'Critical'
+                      : 'On Track'
+                  }
+                />
+              </button>
+            ))}
           </div>
           <div className="operational-metrics">
             {[
@@ -1461,4 +1489,4 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
       </div>
     </>
   );
-}
+});

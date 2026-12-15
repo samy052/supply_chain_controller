@@ -5,6 +5,7 @@ import { AdminFallback } from './workspace-fallback';
 import { Integrations, Master, Workflow } from './admin';
 import { Analytics, Performance, Reports } from './analytics';
 import { AskAiPage } from './ask-ai';
+import { AssemblyReadiness } from './assembly-readiness';
 import { DemoCenter } from './demo-center';
 import { Inventory, Receipts, Shipments } from './logistics';
 import { FinishedGoods, Production, Quality } from './manufacturing';
@@ -59,8 +60,9 @@ function RoutedWorkspace({
     case 'bom':
       return <Bom {...props} />;
     case 'assembly-orders':
-    case 'assembly-readiness':
       return <Assembly {...props} />;
+    case 'assembly-readiness':
+      return <AssemblyReadiness {...props} />;
     case 'exceptions':
       return <Exceptions {...props} />;
     case 'audit-logs':

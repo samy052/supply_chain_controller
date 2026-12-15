@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { inventory, sum } from '@/lib/calculations';
+import { customerOrderLines as orderLines, inventory, sum } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import type { CustomerOrder, CustomerOrderLine, Data } from '@/lib/model';
 import { useTower } from '@/lib/store';
@@ -46,9 +46,6 @@ const orderStatuses = [
   'Dispatched',
   'Shortage Risk',
 ] as const;
-
-const orderLines = (o: CustomerOrder): CustomerOrderLine[] =>
-  o.items?.length ? o.items : [{ productId: o.productId, quantity: o.quantity }];
 
 function DemandOrderForm({
   d,
@@ -195,7 +192,7 @@ export function OrderManagement({
   close,
 }: WorkspaceProps) {
   const editor = useEditor();
-  const [orderType, setOrderType] = useState('');
+  const [orderType, setOrderType] = useState(query.get('type') ?? '');
   const [status, setStatus] = useState(query.get('status') ?? '');
   const [plant, setPlant] = useState(query.get('plant') ?? '');
 

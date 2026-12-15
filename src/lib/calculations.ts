@@ -2,6 +2,7 @@ import { differenceInCalendarDays, parseISO } from 'date-fns';
 import {
   logistics,
   type AssemblyOrder,
+  type CustomerOrder,
   type Data,
   type Exception,
   type GoodsReceipt,
@@ -16,6 +17,10 @@ export const sum = <T>(items: T[], value: (item: T) => number) =>
   items.reduce((total, item) => total + value(item), 0);
 export const percent = (part: number, total: number) =>
   total > 0 ? Math.round((100 * part) / total) : 0;
+export const customerOrderLines = (order: CustomerOrder) =>
+  order.items?.length
+    ? order.items
+    : [{ productId: order.productId, quantity: order.quantity }];
 export const age = (from: string, to: string) =>
   differenceInCalendarDays(
     parseISO(to.slice(0, 10)),

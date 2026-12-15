@@ -3431,3 +3431,12 @@ pre {
 .floating-ai-form button:disabled {
   opacity: 0.45;
 }
+
+.dialog-drawer {
+  inset: 0 0 0 auto;
+  transform: none;
+  width: min(1020px, 100vw);
+  max-height: none;
+  border-radius: 12px 0 0 12px;
+  overscroll-behavior: contain;
+}

@@ -8,12 +8,14 @@ export function Dialog({
   children,
   onClose,
   wide = false,
+  drawer = false,
 }: {
   title: string;
   description?: string;
   children: React.ReactNode;
   onClose: () => void;
   wide?: boolean;
+  drawer?: boolean;
 }) {
   return (
     <DialogPrimitive.Root
@@ -25,7 +27,7 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="dialog-overlay" />
         <DialogPrimitive.Content
-          className={`dialog-content ${wide ? 'dialog-wide' : ''}`}
+          className={`dialog-content ${wide ? 'dialog-wide' : ''}${drawer ? ' dialog-drawer' : ''}`}
         >
           <header className="dialog-header">
             <div>
