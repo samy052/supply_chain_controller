@@ -764,11 +764,39 @@ small {
   border-radius: 50%;
   background: var(--blue);
 }
+.dashboard-kpis {
+  background: var(--surface-alt);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  padding: clamp(10px, 1.3vw, 16px);
+  margin-bottom: 18px;
+}
+.dashboard-kpi-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+}
+.dashboard-kpi-heading h2 {
+  color: var(--heading);
+  font-size: 16px;
+  font-weight: 750;
+}
+.dashboard-kpi-heading p {
+  color: var(--muted);
+  font-size: 12px;
+}
 .dashboard-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0 0 14px;
+}
+.dashboard-kpi-timeframe {
+  margin-inline-start: auto;
 }
 .toolbar-filter {
   display: flex;
@@ -789,7 +817,6 @@ small {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   color: var(--muted);
   font-size: 11px;
   white-space: nowrap;
@@ -2161,11 +2188,8 @@ pre {
   .heading-actions {
     justify-content: flex-start;
   }
-  .dashboard-toolbar {
-    flex-wrap: wrap;
-  }
-  .dashboard-date {
-    margin-left: 0;
+  .dashboard-kpi-timeframe {
+    margin-inline-start: 0;
   }
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2423,7 +2447,6 @@ pre {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
-  margin-bottom: 14px;
 }
 @media (max-width: 1120px) {
   .exec-kpi-grid {

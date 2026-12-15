@@ -419,217 +419,235 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
         <span className="live-pill">
           <i /> Demo workspace
         </span>
-        <button className="button" onClick={() => setAdvanced(!advanced)}>
-          <SlidersHorizontal size={16} /> KPI Filters{' '}
-          {Object.values(filters).some(Boolean) && (
-            <span className="filter-dot" />
-          )}
-        </button>
       </PageTitle>
-      <div className="dashboard-toolbar">
-        <div className="toolbar-filter">
-          <CalendarDays size={16} />
-          <select
-            aria-label="Required delivery date range"
-            value={dateRange}
-            onChange={(e) => {
-              setDateRange(e.target.value);
-              setFilters((f) => ({
-                ...f,
-                from: e.target.value
-                  ? dateAt(data.day, -Number(e.target.value))
-                  : '',
-                to: e.target.value ? data.day : '',
-              }));
-            }}
-          >
-            <option value="">All delivery dates</option>
-            <option value="7">Delivery due in past 7 days</option>
-            <option value="30">Delivery due in past 30 days</option>
-            <option value="90">Delivery due in past 90 days</option>
-          </select>
-        </div>
-        <div className="toolbar-filter">
-          <Building2 size={16} />
-          <select
-            aria-label="Dashboard plant"
-            value={kpiPlant}
-            disabled={Boolean(session.plantId)}
-            onChange={(e) => set('plant', e.target.value)}
-          >
-            <option value="">All plants</option>
-            {data.plants
-              .filter((p) => !session.plantId || p.id === session.plantId)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.city}
-                </option>
-              ))}
-          </select>
-        </div>
-        <div className="toolbar-filter">
-          <Users size={16} />
-          <select
-            aria-label="KPI audience"
-            value={clients ? 'clients' : 'vendors'}
-            onChange={(e) => {
-              setAudience(e.target.value === 'clients' ? 'clients' : 'vendors');
-              setFilters((current) => ({
-                ...defaults,
-                plant: current.plant,
-                from: current.from,
-                to: current.to,
-                product: current.product,
-              }));
-            }}
-          >
-            <option value="vendors">Vendors</option>
-            <option value="clients" disabled={!canViewClients}>
-              Clients
-            </option>
-          </select>
-        </div>
-        <span className="dashboard-date">
-          <span className="mini-dot" /> As of {dateLabel(data.day)}
-        </span>
-        {!clients && (
-          <div className="segments" aria-label="KPI trend timeframe">
-            {(['7D', '14D', '30D'] as const).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                className={sparkFrame === tf ? 'current' : ''}
-                onClick={() => setSparkFrame(tf)}
-              >
-                {tf}
-              </button>
-            ))}
+      <section className="dashboard-kpis" aria-labelledby="dashboard-kpi-title">
+        <div className="dashboard-kpi-heading">
+          <div>
+            <h2 id="dashboard-kpi-title">KPI Summary</h2>
+            <p>Filters apply only to the four cards in this section.</p>
           </div>
-        )}
-      </div>
-      {advanced && (
-        <div className="filter-panel">
-          {!clients && (
-            <Select
-              label="Component"
-              value={filters.component}
-              onChange={(v) => set('component', v)}
-              options={entities(data.components)}
-              placeholder="All components"
-            />
-          )}
-          <Select
-            label="Product"
-            value={filters.product}
-            onChange={(v) => set('product', v)}
-            options={entities(data.products)}
-            placeholder="All products"
-          />
-          {!clients && (
-            <>
-              <Select
-                label="Purchase order"
-                value={filters.po}
-                onChange={(v) => set('po', v)}
-                options={data.orders.map((o) => ({
-                  value: o.id,
-                  label: o.number,
-                }))}
-                placeholder="All purchase orders"
-              />
-              <Select
-                label="Order status"
-                value={filters.status}
-                onChange={(v) => set('status', v)}
-                options={options([
-                  'Draft',
-                  'Issued',
-                  'Acknowledged',
-                  'In Progress',
-                  'Partially Fulfilled',
-                  'Fulfilled',
-                  'Closed',
-                  'Cancelled',
-                ])}
-                placeholder="All statuses"
-              />
-              <Select
-                label="Risk severity"
-                value={filters.risk}
-                onChange={(v) => set('risk', v)}
-                options={options([
-                  'Information',
-                  'Warning',
-                  'High',
-                  'Critical',
-                ])}
-                placeholder="All severities"
-              />
-            </>
-          )}
-          <label className="filter-label">
-            Required delivery from
-            <input
-              type="date"
-              value={filters.from}
+          <span className="dashboard-date">
+            <span className="mini-dot" /> As of {dateLabel(data.day)}
+          </span>
+        </div>
+        <div className="dashboard-toolbar">
+          <div className="toolbar-filter">
+            <CalendarDays size={16} />
+            <select
+              aria-label="Required delivery date range"
+              value={dateRange}
               onChange={(e) => {
-                setDateRange('');
-                set('from', e.target.value);
+                setDateRange(e.target.value);
+                setFilters((f) => ({
+                  ...f,
+                  from: e.target.value
+                    ? dateAt(data.day, -Number(e.target.value))
+                    : '',
+                  to: e.target.value ? data.day : '',
+                }));
               }}
-            />
-          </label>
-          <label className="filter-label">
-            Required delivery to
-            <input
-              type="date"
-              value={filters.to}
+            >
+              <option value="">All delivery dates</option>
+              <option value="7">Delivery due in past 7 days</option>
+              <option value="30">Delivery due in past 30 days</option>
+              <option value="90">Delivery due in past 90 days</option>
+            </select>
+          </div>
+          <div className="toolbar-filter">
+            <Building2 size={16} />
+            <select
+              aria-label="KPI plant"
+              value={kpiPlant}
+              disabled={Boolean(session.plantId)}
+              onChange={(e) => set('plant', e.target.value)}
+            >
+              <option value="">All plants</option>
+              {data.plants
+                .filter((p) => !session.plantId || p.id === session.plantId)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.city}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div className="toolbar-filter">
+            <Users size={16} />
+            <select
+              aria-label="KPI audience"
+              value={clients ? 'clients' : 'vendors'}
               onChange={(e) => {
-                setDateRange('');
-                set('to', e.target.value);
+                setAudience(e.target.value === 'clients' ? 'clients' : 'vendors');
+                setFilters((current) => ({
+                  ...defaults,
+                  plant: current.plant,
+                  from: current.from,
+                  to: current.to,
+                  product: current.product,
+                }));
               }}
-            />
-          </label>
+            >
+              <option value="vendors">Vendors</option>
+              <option value="clients" disabled={!canViewClients}>
+                Clients
+              </option>
+            </select>
+          </div>
           <button
             className="button"
-            onClick={() => {
-              setFilters(defaults);
-              setDateRange('');
-            }}
+            type="button"
+            aria-expanded={advanced}
+            onClick={() => setAdvanced((open) => !open)}
           >
-            Clear filters
+            <SlidersHorizontal size={16} /> More filters
+            {Object.values(filters).some(Boolean) && (
+              <span className="filter-dot" />
+            )}
           </button>
-        </div>
-      )}
-      <div className="exec-kpi-grid">
-        {heroCards.map((c) => (
-          <Link className="exec-kpi-card" href={kpiLink(c.path)} key={c.key}>
-            <div className="exec-kpi-head">
-              <div>
-                <div className="exec-kpi-title">{c.title}</div>
-                <div className="exec-kpi-metric-row">
-                  <span className="exec-kpi-value">{c.value}</span>
-                  {c.delta && (
-                    <span className={`exec-kpi-delta ${c.up ? 'up' : 'down'}`}>
-                      {c.up ? '↑' : '↓'} {c.delta}
-                    </span>
-                  )}
-                </div>
-                <div className="exec-kpi-sub">{c.sub}</div>
-              </div>
-              <span className={`exec-kpi-icon ${c.color}`}>
-                <c.icon size={18} />
-              </span>
+          {!clients && (
+            <div
+              className="segments dashboard-kpi-timeframe"
+              role="group"
+              aria-label="KPI trend timeframe"
+            >
+              {(['7D', '14D', '30D'] as const).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  className={sparkFrame === tf ? 'current' : ''}
+                  aria-pressed={sparkFrame === tf}
+                  onClick={() => setSparkFrame(tf)}
+                >
+                  {tf}
+                </button>
+              ))}
             </div>
-            {c.series && (
-              <InteractiveSparkline
-                data={c.series}
-                color={c.sparkColor}
-                height={36}
+          )}
+        </div>
+        {advanced && (
+          <div className="filter-panel">
+            {!clients && (
+              <Select
+                label="Component"
+                value={filters.component}
+                onChange={(v) => set('component', v)}
+                options={entities(data.components)}
+                placeholder="All components"
               />
             )}
-          </Link>
-        ))}
-      </div>
+            <Select
+              label="Product"
+              value={filters.product}
+              onChange={(v) => set('product', v)}
+              options={entities(data.products)}
+              placeholder="All products"
+            />
+            {!clients && (
+              <>
+                <Select
+                  label="Purchase order"
+                  value={filters.po}
+                  onChange={(v) => set('po', v)}
+                  options={data.orders.map((o) => ({
+                    value: o.id,
+                    label: o.number,
+                  }))}
+                  placeholder="All purchase orders"
+                />
+                <Select
+                  label="Order status"
+                  value={filters.status}
+                  onChange={(v) => set('status', v)}
+                  options={options([
+                    'Draft',
+                    'Issued',
+                    'Acknowledged',
+                    'In Progress',
+                    'Partially Fulfilled',
+                    'Fulfilled',
+                    'Closed',
+                    'Cancelled',
+                  ])}
+                  placeholder="All statuses"
+                />
+                <Select
+                  label="Risk severity"
+                  value={filters.risk}
+                  onChange={(v) => set('risk', v)}
+                  options={options([
+                    'Information',
+                    'Warning',
+                    'High',
+                    'Critical',
+                  ])}
+                  placeholder="All severities"
+                />
+              </>
+            )}
+            <label className="filter-label">
+              Required delivery from
+              <input
+                type="date"
+                value={filters.from}
+                onChange={(e) => {
+                  setDateRange('');
+                  set('from', e.target.value);
+                }}
+              />
+            </label>
+            <label className="filter-label">
+              Required delivery to
+              <input
+                type="date"
+                value={filters.to}
+                onChange={(e) => {
+                  setDateRange('');
+                  set('to', e.target.value);
+                }}
+              />
+            </label>
+            <button
+              className="button"
+              onClick={() => {
+                setFilters(defaults);
+                setDateRange('');
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+        )}
+        <div className="exec-kpi-grid">
+          {heroCards.map((c) => (
+            <Link className="exec-kpi-card" href={kpiLink(c.path)} key={c.key}>
+              <div className="exec-kpi-head">
+                <div>
+                  <div className="exec-kpi-title">{c.title}</div>
+                  <div className="exec-kpi-metric-row">
+                    <span className="exec-kpi-value">{c.value}</span>
+                    {c.delta && (
+                      <span className={`exec-kpi-delta ${c.up ? 'up' : 'down'}`}>
+                        {c.up ? '↑' : '↓'} {c.delta}
+                      </span>
+                    )}
+                  </div>
+                  <div className="exec-kpi-sub">{c.sub}</div>
+                </div>
+                <span className={`exec-kpi-icon ${c.color}`}>
+                  <c.icon size={18} />
+                </span>
+              </div>
+              {c.series && (
+                <InteractiveSparkline
+                  data={c.series}
+                  color={c.sparkColor}
+                  height={36}
+                />
+              )}
+            </Link>
+          ))}
+        </div>
+      </section>
 
       <DashboardOverview
         data={data}
