@@ -27,11 +27,11 @@ import {
   lineFulfillment,
   percent,
   poStatus,
-  readiness,
   receiptLines,
   scorecard,
   shipmentRisk,
 } from '@/lib/calculations';
+import { assemblyReadiness } from '@/lib/assembly-readiness';
 import { canAct } from '@/lib/commands';
 import { canRead } from '@/lib/navigation';
 import type { Data } from '@/lib/model';
@@ -281,9 +281,9 @@ function reportRows(d: Data, kind: string): ReportRow[] {
       },
     }));
   if (kind === reportNames[10])
-    return d.assemblies.flatMap((a) =>
-      readiness(d, a)
-        .rows.filter((r) => r.shortage > 0 && r.mandatory)
+    return assemblyReadiness(d).flatMap(({ order: a, components }) =>
+      components
+        .filter((r) => r.shortage > 0 && r.mandatory)
         .map((r) => ({
           id: a.id + r.componentId,
           record: a.id,
@@ -292,11 +292,7 @@ function reportRows(d: Data, kind: string): ReportRow[] {
           date: a.needBy,
           plantId: a.plantId,
           componentId: r.componentId,
-          vendorId: d.orders.find(
-            (o) =>
-              o.plantId === a.plantId &&
-              o.items.some((i) => i.componentId === r.componentId),
-          )?.vendorId,
+          vendorId: r.vendors.length === 1 ? r.vendors[0] : undefined,
           status: r.projectedShortage ? 'Blocked' : 'At Risk',
           metrics: {
             Component:
@@ -310,8 +306,8 @@ function reportRows(d: Data, kind: string): ReportRow[] {
         })),
     );
   if (kind === reportNames[11])
-    return d.assemblies.map((a) => {
-      const r = readiness(d, a);
+    return assemblyReadiness(d).map((r) => {
+      const a = r.order;
       return {
         id: a.id,
         record: a.id,
@@ -321,7 +317,7 @@ function reportRows(d: Data, kind: string): ReportRow[] {
         plantId: a.plantId,
         status: r.status,
         metrics: {
-          Planned: r.quantity,
+          Planned: a.quantity,
           Buildable: r.current,
           Projected: r.projected,
           Blocked: r.blocked,

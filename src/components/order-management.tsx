@@ -13,12 +13,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { customerOrderLines as orderLines, inventory, sum } from '@/lib/calculations';
+import {
+  activeDemand,
+  customerOrderLines as orderLines,
+  demandRequirements,
+  eligibleSuppliers,
+  matchesDemandFilters,
+  sum,
+} from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import type { CustomerOrder, CustomerOrderLine, Data } from '@/lib/model';
-import { useTower } from '@/lib/store';
+import { canRead } from '@/lib/navigation';
+import { PurchaseOrderForm } from './procurement';
 import { chartAxisTick, ChartTooltip } from './charts';
 import {
+  act,
   dateLabel,
   Details,
   Empty,
@@ -35,7 +44,12 @@ import {
   Table,
   useEditor,
 } from './common';
-import { RecordDialog, type WorkspaceProps } from './record-tools';
+import {
+  nextCode,
+  RecordDialog,
+  RecordLink,
+  type WorkspaceProps,
+} from './record-tools';
 
 const orderTypes = ['Customer Order', 'Internal Demand'] as const;
 const orderStatuses = [
@@ -49,11 +63,11 @@ const orderStatuses = [
 
 function DemandOrderForm({
   d,
-  ordersCount,
   close,
+  plantId,
 }: {
   d: Data;
-  ordersCount: number;
+  plantId?: string;
   close: () => void;
 }) {
   const [lines, setLines] = useState<CustomerOrderLine[]>([
@@ -89,7 +103,7 @@ function DemandOrderForm({
       initial={{
         type: 'Customer Order',
         customer: '',
-        plantId: d.plants[0]?.id ?? '',
+        plantId: plantId ?? d.plants[0]?.id ?? '',
         targetDate: d.day,
         priority: 'High',
       }}
@@ -100,7 +114,11 @@ function DemandOrderForm({
         const totalQty = sum(validLines, (l) => l.quantity);
         const newOrder: CustomerOrder = {
           id: uid(),
-          number: `ORD-2026-${106 + ordersCount}`,
+          number: nextCode(
+            'ORD-' + d.day.slice(0, 4) + '-',
+            d.customerOrders ?? [],
+            106,
+          ),
           type: (vals.type as CustomerOrder['type']) || 'Customer Order',
           customer: vals.customer.trim() || 'Internal Production Line',
           plantId: vals.plantId,
@@ -112,13 +130,10 @@ function DemandOrderForm({
           priority: (vals.priority as CustomerOrder['priority']) || 'Standard',
           status: 'Confirmed',
         };
-        useTower.setState((state) => ({
-          data: {
-            ...state.data,
-            customerOrders: [newOrder, ...(state.data.customerOrders ?? [])],
-          },
-        }));
-        return true;
+        return act(
+          { type: 'demand', record: newOrder },
+          'Demand order created',
+        );
       }}
     >
       <div className="line-editor">
@@ -196,12 +211,19 @@ export function OrderManagement({
   const [status, setStatus] = useState(query.get('status') ?? '');
   const [plant, setPlant] = useState(query.get('plant') ?? '');
 
+  const [product, setProduct] = useState(query.get('product') ?? '');
+  const [from, setFrom] = useState(query.get('from') ?? '');
+  const [to, setTo] = useState(query.get('to') ?? '');
   const orders = useMemo(() => d.customerOrders ?? [], [d.customerOrders]);
-  const rows = orders.filter(
-    (o) =>
-      (!orderType || o.type === orderType) &&
-      (!status || o.status === status) &&
-      (!plant || o.plantId === plant),
+  const rows = orders.filter((order) =>
+    matchesDemandFilters(order, {
+      type: orderType,
+      status,
+      plant,
+      product,
+      from,
+      to,
+    }),
   );
   const selected = orders.find((o) => o.id === query.get('record'));
 
@@ -215,33 +237,17 @@ export function OrderManagement({
     return lines.length > 1 ? `${first} + ${lines.length - 1} more` : first;
   };
 
-  const bomRequirements = (o: CustomerOrder) => {
-    const aggregated = new Map<string, number>();
-    for (const line of orderLines(o)) {
-      const bom = d.boms.find((b) => b.productId === line.productId);
-      if (!bom) continue;
-      for (const item of bom.items) {
-        aggregated.set(
-          item.componentId,
-          (aggregated.get(item.componentId) ?? 0) + line.quantity * item.perUnit,
-        );
-      }
-    }
-    return [...aggregated.entries()].map(([componentId, required]) => {
-      const comp = d.components.find((c) => c.id === componentId);
-      const inv = inventory(d, o.plantId, componentId);
-      const covered = inv.available + inv.incoming;
-      const shortfall = Math.max(0, required - covered);
-      return {
-        componentId,
-        name: comp?.name ?? componentId,
-        required,
-        available: inv.available,
-        incoming: inv.incoming,
-        shortfall,
-      };
-    });
-  };
+  const selectedRequirements = selected
+    ? demandRequirements(d, selected)
+    : undefined;
+  const linkedPOs = selected
+    ? d.orders.filter((po) =>
+        po.items.some((item) => item.demandOrderId === selected.id),
+      )
+    : [];
+  const linkedAssemblies = selected
+    ? d.assemblies.filter((order) => order.demandOrderId === selected.id)
+    : [];
 
   const statusChart = orderStatuses.map((st) => ({
     name: st === 'Ready for Assembly' ? 'Ready' : st,
@@ -249,9 +255,9 @@ export function OrderManagement({
   }));
 
   const demandBreakdown = rows.slice(0, 6).map((o) => {
-    const reqs = bomRequirements(o);
-    const totalReq = sum(reqs, (r) => r.required);
-    const totalShort = sum(reqs, (r) => r.shortfall);
+    const reqs = demandRequirements(d, o).components;
+    const totalReq = sum(reqs, (r) => r.mandatory);
+    const totalShort = sum(reqs, (r) => r.shortage);
     return {
       name: o.number.replace('ORD-2026-', 'ORD-'),
       Covered: Math.max(0, totalReq - totalShort),
@@ -265,16 +271,12 @@ export function OrderManagement({
         title="Order Management"
         description="Capture customer and internal demand across multiple products, explode BOM component requirements, and track fulfillment."
       >
-        {(canAct(s, 'order') || canAct(s, 'bom')) && (
+        {canAct(s, 'demand') && (
           <button
             className="button primary"
             onClick={() =>
               editor.show('Create demand order', (end) => (
-                <DemandOrderForm
-                  d={d}
-                  ordersCount={orders.length}
-                  close={end}
-                />
+                <DemandOrderForm d={d} plantId={s.plantId} close={end} />
               ))
             }
           >
@@ -417,6 +419,31 @@ export function OrderManagement({
           options={entities(d.plants)}
           placeholder="All plants"
         />
+        <Select
+          label="Product"
+          value={product}
+          onChange={setProduct}
+          options={entities(d.products)}
+          placeholder="All products"
+        />
+        <label className="filter-label">
+          Target date from
+          <input
+            aria-label="Target date from"
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+        </label>
+        <label className="filter-label">
+          Target date to
+          <input
+            aria-label="Target date to"
+            type="date"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </label>
       </div>
 
       <Table
@@ -430,8 +457,14 @@ export function OrderManagement({
           { title: 'Products', value: (o) => productsSummary(o) },
           { title: 'Plant', value: (o) => plantName(o.plantId) },
           {
-            title: 'Total Qty',
-            value: (o) => sum(orderLines(o), (l) => l.quantity),
+            title: product ? 'Selected product qty' : 'Total Qty',
+            value: (o) =>
+              sum(
+                orderLines(o).filter(
+                  (line) => !product || line.productId === product,
+                ),
+                (l) => l.quantity,
+              ),
           },
           {
             title: 'Target date',
@@ -451,7 +484,7 @@ export function OrderManagement({
         ]}
       />
 
-      {selected && (
+      {selected && selectedRequirements && !editor.dialog && (
         <RecordDialog
           title={selected.number}
           description={`${selected.type} · ${selected.customer}`}
@@ -484,19 +517,33 @@ export function OrderManagement({
                   </tr>
                 </thead>
                 <tbody>
-                  {orderLines(selected).map((line, i) => (
-                    <tr key={`${line.productId}-${i}`}>
-                      <td>{productName(line.productId)}</td>
-                      <td>{number(line.quantity)}</td>
-                    </tr>
-                  ))}
+                  {orderLines(selected).map((line, i) => {
+                    const bom = d.boms.find(
+                      (record) => record.productId === line.productId,
+                    );
+                    return (
+                      <tr key={`${line.productId}-${i}`}>
+                        <td>
+                          {productName(line.productId)}
+                          {bom && canRead(s.role, 'bom') && (
+                            <div>
+                              <RecordLink page="bom" id={bom.id}>
+                                BOM revision {bom.revision}
+                              </RecordLink>
+                            </div>
+                          )}
+                        </td>
+                        <td>{number(line.quantity)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </Panel>
           <Panel
             title="Aggregated BOM component requirements"
-            description="Combined component demand across all ordered products vs plant stock"
+            description="Mandatory component demand compared with usable plant stock and inbound deliveries due by the target date."
           >
             <div className="table-scroll">
               <table>
@@ -505,42 +552,133 @@ export function OrderManagement({
                     {[
                       'Component',
                       'Required',
+                      'Mandatory',
                       'Available',
-                      'Incoming',
+                      'Inbound by target',
                       'Shortfall',
+                      'On linked POs',
+                      'Still to source',
+                      'Sourcing',
                     ].map((h) => (
                       <th key={h}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {bomRequirements(selected).map((req) => (
-                    <tr key={req.componentId}>
-                      <td>{req.name}</td>
-                      <td>{number(req.required)}</td>
-                      <td>{number(req.available)}</td>
-                      <td>{number(req.incoming)}</td>
-                      <td>
-                        <strong
-                          style={{
-                            color: req.shortfall > 0 ? '#d75061' : '#28926e',
-                          }}
-                        >
-                          {req.shortfall > 0 ? number(req.shortfall) : 'Covered'}
-                        </strong>
-                      </td>
-                    </tr>
-                  ))}
+                  {selectedRequirements.components.map((req) => {
+                    const suppliers = eligibleSuppliers(
+                      d,
+                      selected.plantId,
+                      req.componentId,
+                    );
+                    const needsSourcing =
+                      activeDemand(selected) &&
+                      req.toSource > 0 &&
+                      !selectedRequirements.missingProducts.length;
+                    return (
+                      <tr key={req.componentId}>
+                        <td>{req.name}</td>
+                        <td>{number(req.required)}</td>
+                        <td>{number(req.mandatory)}</td>
+                        <td>{number(req.available)}</td>
+                        <td>{number(req.incoming)}</td>
+                        <td>{number(req.shortage)}</td>
+                        <td>{number(req.sourced)}</td>
+                        <td>{number(req.toSource)}</td>
+                        <td>
+                          {needsSourcing && (
+                            <div className="record-actions">
+                              {canRead(s.role, 'vendors') && (
+                                <Link
+                                  className="text-link"
+                                  href={`/vendors/?plant=${selected.plantId}&component=${req.componentId}&eligible=1`}
+                                >
+                                  Find Vendors
+                                </Link>
+                              )}
+                              {canAct(s, 'order') && suppliers.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="button"
+                                  onClick={() =>
+                                    editor.show(
+                                      'Create draft PO for ' + selected.number,
+                                      (end) => (
+                                        <PurchaseOrderForm
+                                          data={d}
+                                          demand={{
+                                            order: selected,
+                                            componentId: req.componentId,
+                                            quantity: req.toSource,
+                                          }}
+                                          close={end}
+                                        />
+                                      ),
+                                      true,
+                                    )
+                                  }
+                                >
+                                  Create Draft PO
+                                </button>
+                              )}
+                              {!suppliers.length && (
+                                <span className="muted">
+                                  No assigned approved vendor
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
-            <div style={{ display: 'flex', gap: 10, padding: '10px 14px' }}>
-              <Link className="button" href="/purchase-orders/">
-                Open Purchase Orders <ArrowRight size={14} />
-              </Link>
-              <Link className="button" href="/assembly-readiness/">
-                Assembly Readiness <ArrowRight size={14} />
-              </Link>
+            {selectedRequirements.missingProducts.length > 0 && (
+              <p className="muted">
+                Add a BOM with mandatory components for{' '}
+                {selectedRequirements.missingProducts
+                  .map(productName)
+                  .join(', ')}{' '}
+                before sourcing this order.
+              </p>
+            )}
+          </Panel>
+          <Panel title="Related records">
+            <div className="record-actions">
+              {canRead(s.role, 'purchase-orders') &&
+                linkedPOs.map((po) => (
+                  <RecordLink key={po.id} page="purchase-orders" id={po.id}>
+                    {po.number}
+                  </RecordLink>
+                ))}
+              {canRead(s.role, 'assembly-readiness') &&
+                linkedAssemblies.map((order) => (
+                  <RecordLink
+                    key={order.id}
+                    page="assembly-readiness"
+                    id={order.id}
+                  >
+                    {order.number}
+                  </RecordLink>
+                ))}
+              {canRead(s.role, 'assembly-orders') && (
+                <Link
+                  className="button"
+                  href={`/assembly-orders/?demand=${selected.id}`}
+                >
+                  Open Assembly Orders <ArrowRight size={14} />
+                </Link>
+              )}
+              {canRead(s.role, 'purchase-orders') && (
+                <Link
+                  className="button"
+                  href={`/purchase-orders/?demand=${selected.id}`}
+                >
+                  Open Linked Purchase Orders <ArrowRight size={14} />
+                </Link>
+              )}
             </div>
           </Panel>
         </RecordDialog>

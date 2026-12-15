@@ -1,5 +1,5 @@
 import { execute, uid } from './commands';
-import { fulfillment, readiness } from './calculations';
+import { fulfillment } from './calculations';
 import {
   logistics,
   management,
@@ -13,14 +13,15 @@ import {
   type Session,
 } from './model';
 import { dateAt } from './seed';
+import { assemblyReadiness } from './assembly-readiness';
 
 export const guided = [
   {
-    title: 'Issue steering assembly purchase order',
+    title: 'Convert customer demand into a steering PO',
     role: procurement,
-    page: 'purchase-orders',
+    page: 'customer-orders',
     description:
-      'Issue a 100-unit steering assembly order to Prime Steering Solutions for the Pune plant.',
+      'Capture a 100-vehicle order for Pune, turn the BOM steering shortage into a linked draft PO, and issue it to Prime Steering Solutions.',
   },
   {
     title: 'Acknowledge and commit delivery',
@@ -34,7 +35,7 @@ export const guided = [
     role: vendorProduction,
     page: 'production',
     description:
-      'Create a 100-unit batch and record an initial production update.',
+      'Create the batch, receive and clear raw material QC, and record the first production update.',
   },
   {
     title: 'Complete batch and request inspection',
@@ -106,6 +107,8 @@ export const guided = [
   },
 ];
 const ids = {
+  demand: 'guided-demand',
+  material: 'guided-material',
   order: 'guided-po',
   line: 'guided-line',
   batch: 'guided-batch',
@@ -114,6 +117,7 @@ const ids = {
   receipt: 'guided-receipt',
 };
 export function demoRecord(d: Data, page: string) {
+  if (page === 'customer-orders') return ids.demand;
   if (page === 'purchase-orders') return ids.order;
   if (page === 'production' || page === 'finished-goods') return ids.batch;
   if (page === 'quality')
@@ -151,8 +155,11 @@ export function runGuided(original: Data): { data: Data; session: Session } {
         : undefined,
   };
   let data = original;
-  const apply = (command: Parameters<typeof execute>[2]) => {
-    data = execute(data, session, command);
+  const apply = (
+    command: Parameters<typeof execute>[2],
+    actor: Session = session,
+  ) => {
+    data = execute(data, actor, command);
   };
   const day = data.day;
   const eta = dateAt(day, 2);
@@ -160,7 +167,32 @@ export function runGuided(original: Data): { data: Data; session: Session } {
   const tracking = () =>
     apply({ type: 'track', id: ids.shipment, action: 'next' });
   switch (step) {
-    case 0:
+    case 0: {
+      const assembly = data.assemblies.find((order) => order.id === 'asm0');
+      const productId = data.boms.find(
+        (bom) => bom.id === assembly?.bomId,
+      )?.productId;
+      if (!productId)
+        throw new Error(
+          'Restore the Pune assembly BOM before running the demo.',
+        );
+      apply({
+        type: 'demand',
+        record: {
+          id: ids.demand,
+          number: 'ORD-' + day.slice(0, 4) + '-X100',
+          type: 'Customer Order',
+          customer: 'Pune 100-vehicle demonstration',
+          plantId: 'p0',
+          productId,
+          quantity: 100,
+          items: [{ productId, quantity: 100 }],
+          orderDate: day,
+          targetDate: dateAt(day, 4),
+          priority: 'Urgent',
+          status: 'Confirmed',
+        },
+      });
       apply({
         type: 'order',
         record: {
@@ -171,13 +203,14 @@ export function runGuided(original: Data): { data: Data; session: Session } {
           vendorId: 'v4',
           plantId: 'p0',
           priority: 'Critical',
-          status: 'Issued',
+          status: 'Draft',
           notes: '100-vehicle steering recovery order.',
           revisions: [],
           items: [
             {
               id: ids.line,
               componentId: 'c4',
+              demandOrderId: ids.demand,
               quantity: 100,
               required: dateAt(day, 3),
               schedules: [{ date: dateAt(day, 3), quantity: 100 }],
@@ -185,7 +218,9 @@ export function runGuided(original: Data): { data: Data; session: Session } {
           ],
         },
       });
+      apply({ type: 'order-status', id: ids.order, status: 'Issued' });
       break;
+    }
     case 1:
       apply({
         type: 'acknowledge',
@@ -194,7 +229,14 @@ export function runGuided(original: Data): { data: Data; session: Session } {
         delivery: eta,
       });
       break;
-    case 2:
+    case 2: {
+      const inspector = data.users.find(
+        (user) => user.active && user.role === qualityTeam,
+      );
+      if (!inspector)
+        throw new Error(
+          'Activate a Quality Team demo user to approve the material lot.',
+        );
       apply({
         type: 'batch',
         record: {
@@ -203,10 +245,10 @@ export function runGuided(original: Data): { data: Data; session: Session } {
           orderId: ids.order,
           itemId: ids.line,
           planned: 100,
-          produced: 40,
+          produced: 0,
           rejected: 0,
           rework: 0,
-          milestone: 'm5',
+          milestone: 'm3',
           plannedStart: day,
           plannedEnd: day,
           expected: day,
@@ -216,10 +258,53 @@ export function runGuided(original: Data): { data: Data; session: Session } {
           updates: [],
           documents: [],
         },
-        note: 'Steering recovery run started.',
+        note: 'Batch created for the steering recovery run.',
+      });
+      apply({
+        type: 'raw-material',
+        record: {
+          id: ids.material,
+          batchNo: 'RM-B-X100',
+          materialCode: 'RM-STL-X100',
+          materialName: 'Steering-grade steel',
+          category: 'Ferrous Metals',
+          vendorId: 'v4',
+          componentId: 'c4',
+          productionBatchId: ids.batch,
+          unit: 'kg',
+          required: 200,
+          procured: 200,
+          available: 0,
+          reserved: 0,
+          consumed: 0,
+          rejected: 0,
+          qualityStatus: 'Pending',
+          receivedDate: day,
+        },
+      });
+      apply(
+        { type: 'raw-material-quality', id: ids.material, status: 'Passed' },
+        {
+          role: qualityTeam,
+          userId: inspector.id,
+        },
+      );
+      apply({ type: 'raw-material-consume', id: ids.material, quantity: 80 });
+      apply({
+        type: 'batch',
+        record: { ...batch(), produced: 40, milestone: 'm5' },
+        note: 'QC-cleared steering run started.',
       });
       break;
+    }
     case 3:
+      if (data.rawMaterials?.some((lot) => lot.id === ids.material)) {
+        apply({
+          type: 'raw-material-consume',
+          id: ids.material,
+          quantity: 120,
+        });
+      }
       apply({
         type: 'batch',
         record: { ...batch(), produced: 100, milestone: 'm6' },
@@ -347,7 +432,15 @@ export function runGuided(original: Data): { data: Data; session: Session } {
       const order = data.orders.find((p) => p.id === ids.order)!;
       const a = data.assemblies.find((a) => a.id === 'asm0')!;
       const result = fulfillment(data, order);
-      const capacity = readiness(data, a);
+      if (data.customerOrders?.some((demand) => demand.id === ids.demand)) {
+        apply({
+          type: 'assembly',
+          record: { ...a, demandOrderId: ids.demand },
+        });
+      }
+      const capacity = assemblyReadiness(data).find(
+        (item) => item.order.id === a.id,
+      );
       apply({
         type: 'decision',
         id: a.id,
@@ -357,7 +450,7 @@ export function runGuided(original: Data): { data: Data; session: Session } {
           ' accepted, ' +
           result.outstanding +
           ' still outstanding. Current capacity ' +
-          capacity.current +
+          (capacity?.current ?? 0) +
           ' vehicles. Plan a follow-up for the remaining steering assemblies.',
       });
       break;

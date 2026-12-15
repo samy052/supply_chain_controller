@@ -4,6 +4,7 @@ import { File, Paperclip, Send } from 'lucide-react';
 import { useState } from 'react';
 import { canAct } from '@/lib/commands';
 import type { Data, DocumentFile, Session } from '@/lib/model';
+import { canRead } from '@/lib/navigation';
 import { act, dateLabel, files, Panel } from './common';
 import { Dialog } from './ui/dialog';
 
@@ -174,6 +175,31 @@ export function RecordLink({
     >
       {children}
     </Link>
+  );
+}
+export function RelatedRecords({
+  session,
+  records,
+}: {
+  session: Session;
+  records: { page: string; id: string; label: string }[];
+}) {
+  const visible = new Map(
+    records
+      .filter(({ page }) => canRead(session.role, page))
+      .map((record) => [record.page + '/' + record.id, record]),
+  );
+  if (!visible.size) return null;
+  return (
+    <Panel title="Related records">
+      <div className="record-actions">
+        {[...visible].map(([key, { page, id, label }]) => (
+          <RecordLink key={key} page={page} id={id}>
+            {label}
+          </RecordLink>
+        ))}
+      </div>
+    </Panel>
   );
 }
 export function TabBar({

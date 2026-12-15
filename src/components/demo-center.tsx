@@ -14,8 +14,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { canAct } from '@/lib/commands';
+import { assemblyReadiness } from '@/lib/assembly-readiness';
 import { demoRecord, guided, runGuided } from '@/lib/demo';
-import { exceptions, fulfillment, readiness } from '@/lib/calculations';
+import { exceptions, fulfillment } from '@/lib/calculations';
 import { canRead } from '@/lib/navigation';
 import { scenarios } from '@/lib/seed';
 import { useTower } from '@/lib/store';
@@ -55,7 +56,9 @@ export function DemoCenter({ data: d, session: s }: WorkspaceProps) {
   const order = raw.orders.find((p) => p.id === 'guided-po');
   const a = raw.assemblies.find((a) => a.id === 'asm0');
   const f = order ? fulfillment(raw, order) : null;
-  const ready = a ? readiness(raw, a) : null;
+  const ready = a
+    ? assemblyReadiness(raw).find((row) => row.order.id === a.id)
+    : undefined;
   const confirm = (title: string, text: string, action: () => boolean) =>
     editor.show(title, (end) => (
       <>
@@ -100,8 +103,8 @@ export function DemoCenter({ data: d, session: s }: WorkspaceProps) {
         <div>
           <h2>100-vehicle assembly recovery</h2>
           <p>
-            Follow a steering component from purchase order through quality
-            release, inbound delivery and partial receipt.
+            Follow customer demand through sourcing, incoming material
+            inspection, production, and partial receipt.
           </p>
           <div className="demo-progress">
             <i style={{ width: (raw.demoStep / guided.length) * 100 + '%' }} />

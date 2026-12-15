@@ -48,22 +48,28 @@ Use the header role control to switch roles. In a vendor workspace, use the auth
 
 ## Navigation
 
-| Group               | Workspaces                                                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview            | Control Tower Dashboard, Exception Center, Activity Feed, Notification Center                                                                        |
-| Procurement         | Vendor Management, Purchase Orders, Component Master                                                                                                 |
-| Manufacturing       | Production Tracking, Production Milestones, Quality Inspection, Finished Goods Readiness                                                             |
-| Logistics           | Dispatch Management, Shipment Tracking, Goods Receipt                                                                                                |
-| Production Planning | Inventory Availability, Product Master, Bill of Materials, Assembly Orders, Assembly Readiness                                                       |
-| Analytics           | Vendor Performance, Operational Reports, KPI Analytics                                                                                               |
-| Administration      | Users and Roles, Plants and Locations, Transporter Master, Workflow Configuration, Notification Rules, Integration Settings, Audit Logs, Demo Center |
+| Group | Workspaces |
+| --- | --- |
+| Order Management | Order Management |
+| Component Requirements | Bill of Materials, Component Master, Product Master |
+| Vendor & Purchasing | Vendor Management, Purchase Orders, Vendor Acknowledgment |
+| Materials & Manufacturing | Raw Material Management, Production Tracking, Production Milestones, Quality Inspection, Finished Goods Readiness |
+| Logistics & Receiving | Dispatch Management, Shipment Tracking, Goods Receipt, Inventory Availability |
+| Assembly Planning | Assembly Readiness, Assembly Orders, Final Assembly |
+| Monitoring & Reports | Control Tower, Exception Center, Notifications, Operational Reports, KPI Analytics, Vendor Performance, Activity Feed, Audit Logs |
+| Administration | Users and Roles, Plants and Locations, Transporter Master, Workflow Configuration, Notification Rules, Integration Settings, Demo Settings |
+| AI Assistant | Ask AI |
+
+Vendor Acknowledgment lists issued POs awaiting a vendor response. Final Assembly shows released and completed assembly orders.
+
+Order Management lists BOM shortfalls using inbound shipments due by the target date. Procurement can select an eligible supplier and create a linked draft PO from each unsourced mandatory component. Raw material lots are linked to production by vendor and component. Pending and failed lots block further production and release. Confirmed goods receipts link back to their shipments and forward to affected assembly orders. Dashboard KPIs, readiness reports, and the Assembly Readiness workspace use shared priority allocation.
 
 Most record identifiers open a detail view. Use the search control or `Ctrl+K` / `⌘K` to find workspaces and records. List views support sorting, pagination and browser CSV downloads. Purchase order, receipt and report views provide print layouts.
 
 ## Walk through the 100-vehicle scenario
 
 1. Open **Demo Center**, choose **Start guided demo**, then **Run step 1**. Each subsequent step applies a normal business command under the appropriate role. Completed steps link to their records when the active role has access.
-2. Issue the steering PO, acknowledge it from Prime Steering Solutions, start the production batch, finish 100 units, and request inspection.
+2. Open the 100-vehicle demand order, review the steering shortage, and follow the linked PO. Acknowledge it from Prime Steering Solutions, clear incoming material QC, finish the production batch, and request inspection.
 3. Inspect 100, accept and release 90, record 10 rejected units, then confirm labeling and packaging.
 4. Reserve 90 units on a shipment. Confirm pickup and dispatch, report a delay past assembly need-by, and review the exception.
 5. Confirm arrival. Record 85 physical units, 80 accepted and five damaged, with five short against the shipment.

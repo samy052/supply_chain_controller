@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -41,6 +42,7 @@ import {
   sum,
 } from '@/lib/calculations';
 import { canAct, ensure, uid } from '@/lib/commands';
+import { canRead } from '@/lib/navigation';
 import {
   shipmentStatuses,
   type Data,
@@ -77,6 +79,7 @@ import {
   nextCode,
   RecordDialog,
   RecordLink,
+  RelatedRecords,
   TabBar,
   Thread,
   type WorkspaceProps,
@@ -101,14 +104,22 @@ const nextLabels: Partial<Record<Shipment['status'], string>> = {
 function ShipmentForm({
   d,
   h,
+  batchId,
   end,
 }: {
   d: Data;
   h?: Shipment;
+  batchId?: string;
   end: () => void;
 }) {
   const [items, setItems] = useState<ShipmentItem[]>(
-    h?.items ?? [{ id: uid(), batchId: '', quantity: 0 }],
+    h?.items ?? [
+      {
+        id: uid(),
+        batchId: batchId && dispatchAvailable(d, batchId) > 0 ? batchId : '',
+        quantity: batchId ? dispatchAvailable(d, batchId) : 0,
+      },
+    ],
   );
   const [documents, setDocs] = useState(h?.documents ?? []);
   const available = d.batches.filter(
@@ -398,7 +409,10 @@ export function Shipments({
 }: WorkspaceProps) {
   const editor = useEditor();
   const [tab, setTab] = useState('Details');
-  const [view, setView] = useState<'Map' | 'Shipments' | 'Calendar'>('Map');
+  const batchFilter = query.get('batch');
+  const [view, setView] = useState<'Map' | 'Shipments' | 'Calendar'>(
+    batchFilter ? 'Shipments' : 'Map',
+  );
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [cardTab, setCardTab] = useState<'General' | 'Tracking' | 'Details'>(
@@ -419,6 +433,7 @@ export function Shipments({
           .join(' ')
           .toLowerCase()
           .includes(search.trim().toLowerCase())) &&
+      (!batchFilter || h.items.some((item) => item.batchId === batchFilter)) &&
       (!plant || h.plantId === plant) &&
       (!vendor || h.vendorId === vendor) &&
       (!query.get('component') ||
@@ -576,7 +591,13 @@ export function Shipments({
                 onClick={() =>
                   editor.show(
                     'Create shipment',
-                    (end) => <ShipmentForm d={d} end={end} />,
+                    (end) => (
+                      <ShipmentForm
+                        d={d}
+                        batchId={batchFilter ?? undefined}
+                        end={end}
+                      />
+                    ),
                     true,
                   )
                 }
@@ -1268,6 +1289,27 @@ export function Shipments({
           <div className="record-actions">
             <Status value={h.status} />
             <Status value={shipmentRisk(d, h)} />
+            {page === 'dispatch' && canRead(s.role, 'shipments') && (
+              <Link className="button" href={`/shipments/?record=${h.id}`}>
+                Track Shipment
+              </Link>
+            )}
+            {h.status === 'Delivered' &&
+              canAct(s, 'receipt') &&
+              h.items.some((item) => physical(d, item.id) < item.quantity) && (
+                <button
+                  className="button primary"
+                  onClick={() =>
+                    editor.show(
+                      'Confirm goods receipt',
+                      (end) => <ReceiptForm d={d} initial={h.id} end={end} />,
+                      true,
+                    )
+                  }
+                >
+                  Record Receipt
+                </button>
+              )}
             {active && canTrack && nextLabels[h.status] && (
               <button
                 className="button primary"
@@ -1500,6 +1542,41 @@ export function Shipments({
               <Thread data={d} session={s} entity="shipments" id={h.id} />
             </>
           )}
+          <RelatedRecords
+            session={s}
+            records={[
+              ...h.items.flatMap((item) => {
+                const { batch, order } = batchLink(d, item.batchId);
+                return [
+                  ...(batch
+                    ? [
+                        {
+                          page: 'finished-goods',
+                          id: batch.id,
+                          label: 'Finished goods · ' + batch.number,
+                        },
+                      ]
+                    : []),
+                  ...(order
+                    ? [
+                        {
+                          page: 'purchase-orders',
+                          id: order.id,
+                          label: order.number,
+                        },
+                      ]
+                    : []),
+                ];
+              }),
+              ...d.receipts
+                .filter((receipt) => receipt.shipmentId === h.id)
+                .map((receipt) => ({
+                  page: 'goods-receipts',
+                  id: receipt.id,
+                  label: receipt.number,
+                })),
+            ]}
+          />
           {risks.length > 0 && (
             <Panel title="Shipment exceptions">
               <div className="compact-list">
@@ -1667,6 +1744,26 @@ export function Receipts({
       (end) => <ReceiptForm d={d} initial={id} end={end} />,
       true,
     );
+  const reconciliation = r
+    ? receiptLines(d).filter((row) => row.receipt.id === r.id)
+    : [];
+  const affectedAssembly = r
+    ? d.assemblies.filter(
+        (order) =>
+          ['Planned', 'Released'].includes(order.status) &&
+          reconciliation.some(
+            (row) =>
+              row.shipment.plantId === order.plantId &&
+              d.boms
+                .find((bom) => bom.id === order.bomId)
+                ?.items.some(
+                  (item) =>
+                    item.mandatory &&
+                    item.componentId === row.line?.componentId,
+                ),
+          ),
+      )
+    : [];
   const refs = (r: GoodsReceipt) =>
     d.shipments.find((h) => h.id === r.shipmentId);
   return (
@@ -1791,47 +1888,70 @@ export function Receipts({
                   </tr>
                 </thead>
                 <tbody>
-                  {receiptLines(d)
-                    .filter((x) => x.receipt.id === r.id)
-                    .map((x) => (
-                      <tr key={x.shipmentItem.id}>
-                        <td>{x.order?.number}</td>
-                        <td>{x.component?.name}</td>
-                        <td>{x.shipmentItem.quantity}</td>
-                        <td>{x.item.physical}</td>
-                        <td>{x.usable}</td>
-                        <td>{x.item.damaged}</td>
-                        <td>{x.item.rejected}</td>
-                        <td>{x.excess}</td>
-                        <td>
-                          {x.item.accepted >
-                            x.regularAccepted + x.item.excessApproved &&
-                          canAct(s, 'excess') ? (
-                            <button
-                              className="button"
-                              onClick={() =>
-                                act(
-                                  {
-                                    type: 'excess',
-                                    id: r.id,
-                                    itemId: x.shipmentItem.id,
-                                  },
-                                  'Accepted excess approved',
-                                )
-                              }
-                            >
-                              Approve excess
-                            </button>
-                          ) : (
-                            x.item.excessApproved || '—'
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                  {reconciliation.map((x) => (
+                    <tr key={x.shipmentItem.id}>
+                      <td>
+                        {x.order && canRead(s.role, 'purchase-orders') ? (
+                          <RecordLink page="purchase-orders" id={x.order.id}>
+                            {x.order.number}
+                          </RecordLink>
+                        ) : (
+                          x.order?.number
+                        )}
+                      </td>
+                      <td>{x.component?.name}</td>
+                      <td>{x.shipmentItem.quantity}</td>
+                      <td>{x.item.physical}</td>
+                      <td>{x.usable}</td>
+                      <td>{x.item.damaged}</td>
+                      <td>{x.item.rejected}</td>
+                      <td>{x.excess}</td>
+                      <td>
+                        {x.item.accepted >
+                          x.regularAccepted + x.item.excessApproved &&
+                        canAct(s, 'excess') ? (
+                          <button
+                            className="button"
+                            onClick={() =>
+                              act(
+                                {
+                                  type: 'excess',
+                                  id: r.id,
+                                  itemId: x.shipmentItem.id,
+                                },
+                                'Accepted excess approved',
+                              )
+                            }
+                          >
+                            Approve excess
+                          </button>
+                        ) : (
+                          x.item.excessApproved || '—'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
           </Panel>
+          <RelatedRecords
+            session={s}
+            records={[
+              ...d.shipments
+                .filter((shipment) => shipment.id === r.shipmentId)
+                .map((shipment) => ({
+                  page: 'shipments',
+                  id: shipment.id,
+                  label: shipment.number,
+                })),
+              ...affectedAssembly.map((order) => ({
+                page: 'assembly-readiness',
+                id: order.id,
+                label: order.number,
+              })),
+            ]}
+          />
           <History data={d} entity="goods-receipts" id={r.id} />
         </RecordDialog>
       )}

@@ -1,12 +1,17 @@
 import {
   allocated,
+  activeDemand,
+  customerOrderLines,
+  demandRequirements,
   departed,
   dispatchAvailable,
   exceptions,
   fulfillment,
+  hasRawMaterialHold,
   inspectable,
   physical,
   productionEligible,
+  rawMaterialProduction,
   readiness,
   receiptLines,
   sum,
@@ -20,6 +25,7 @@ import {
   type AuditLog,
   type BillOfMaterials,
   type Component,
+  type CustomerOrder,
   type Data,
   type DocumentFile,
   type FinishedGoodsRecord,
@@ -30,6 +36,7 @@ import {
   type ProductionBatch,
   type PurchaseOrder,
   type QualityInspection,
+  type RawMaterialBatch,
   type Session,
   type Settings,
   type Severity,
@@ -52,6 +59,11 @@ type Master =
 export type Command =
   | ({ type: 'master' } & Master)
   | { type: 'order'; record: PurchaseOrder }
+  | { type: 'demand'; record: CustomerOrder }
+  | { type: 'raw-material'; record: RawMaterialBatch }
+  | { type: 'raw-material-link'; id: string; batchId: string }
+  | { type: 'raw-material-quality'; id: string; status: 'Passed' | 'Failed' }
+  | { type: 'raw-material-consume'; id: string; quantity: number }
   | {
       type: 'order-status';
       id: string;
@@ -114,6 +126,10 @@ export function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 const integer = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const materialQuantity = (n: number) =>
+  Number.isSafeInteger(Math.round(n * 1000)) &&
+  n >= 0.001 &&
+  Math.abs(n - Math.round(n * 1000) / 1000) <= Number.EPSILON * Math.max(1, n);
 const date = (v: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(v) &&
   Number.isFinite(Date.parse(v)) &&
@@ -128,6 +144,11 @@ const put = <T extends { id: string }>(list: T[], record: T) => {
 const authorization: Record<Command['type'], Permission> = {
   master: 'master',
   order: 'order',
+  demand: 'demand',
+  'raw-material': 'raw-material',
+  'raw-material-link': 'raw-material',
+  'raw-material-quality': 'inspect',
+  'raw-material-consume': 'raw-material',
   'order-status': 'order',
   acknowledge: 'acknowledge',
   revision: 'acknowledge',
@@ -203,7 +224,8 @@ export function refreshRisks(d: Data) {
       (r) =>
         r.enabled &&
         severities.indexOf(e.severity) >= severities.indexOf(r.severity) &&
-        (!r.name.toLowerCase().includes('quality') || e.entity === 'quality'),
+        (!r.name.toLowerCase().includes('quality') ||
+          ['quality', 'raw-materials'].includes(e.entity)),
     )) {
       notify(
         d,
@@ -307,6 +329,24 @@ export function execute(original: Data, s: Session, c: Command): Data {
     scope(undefined, a.plantId);
     return a;
   };
+  const rawMaterialScope = (lot: RawMaterialBatch) => {
+    const plantId = rawMaterialProduction(d, lot)?.order.plantId;
+    ensure(
+      plantId ||
+        !s.plantId ||
+        d.vendors.some(
+          (vendor) =>
+            vendor.id === lot.vendorId && vendor.plantIds.includes(s.plantId!),
+        ),
+      'This lot is outside your plant workspace.',
+    );
+    return scope(lot.vendorId, plantId);
+  };
+  const ensureMaterialsCleared = (id: string) =>
+    ensure(
+      !hasRawMaterialHold(d, id),
+      'Clear incoming material QC holds before progressing this batch.',
+    );
   const verifyOrder = (p: PurchaseOrder, previous?: PurchaseOrder) => {
     scope(p.vendorId, p.plantId);
     const vendor = d.vendors.find(
@@ -337,6 +377,23 @@ export function execute(original: Data, s: Session, c: Command): Data {
       'Add one or more valid line items.',
     );
     for (const i of p.items) {
+      if (i.demandOrderId) {
+        const demand = d.customerOrders?.find(
+          (order) => order.id === i.demandOrderId,
+        );
+        ensure(
+          demand?.plantId === p.plantId &&
+            customerOrderLines(demand).some((line) =>
+              d.boms
+                .find((bom) => bom.productId === line.productId)
+                ?.items.some(
+                  (item) =>
+                    item.componentId === i.componentId && item.mandatory,
+                ),
+            ),
+          'Link the PO line to a required component on demand for the same plant.',
+        );
+      }
       ensure(
         integer(i.quantity) &&
           i.quantity > 0 &&
@@ -410,6 +467,135 @@ export function execute(original: Data, s: Session, c: Command): Data {
     d.audit.unshift(entry);
   };
   switch (c.type) {
+    case 'demand': {
+      const r = c.record;
+      const links = scope(undefined, r.plantId);
+      const lines = customerOrderLines(r);
+      ensure(
+        r.number.trim() &&
+          !(d.customerOrders ?? []).some(
+            (order) => order.id === r.id || order.number === r.number,
+          ),
+        'Enter a unique demand order number.',
+      );
+      ensure(
+        d.plants.some((plant) => plant.id === r.plantId && plant.active) &&
+          date(r.orderDate) &&
+          date(r.targetDate) &&
+          r.targetDate >= r.orderDate &&
+          lines.every(
+            (line) =>
+              integer(line.quantity) &&
+              line.quantity > 0 &&
+              d.products.some(
+                (product) => product.id === line.productId && product.active,
+              ),
+          ),
+        'Choose an active plant and products, positive whole quantities, and a valid target date.',
+      );
+      (d.customerOrders ??= []).unshift(r);
+      event(
+        'customer-orders',
+        r.id,
+        'Demand order created',
+        undefined,
+        r,
+        r.number,
+        links,
+      );
+      break;
+    }
+    case 'raw-material': {
+      const lot = c.record;
+      ensure(
+        !(d.rawMaterials ?? []).some(
+          (item) => item.id === lot.id || item.batchNo === lot.batchNo,
+        ) &&
+          lot.batchNo.trim() &&
+          lot.materialCode.trim() &&
+          lot.materialName.trim() &&
+          ['kg', 'tonnes', 'metres', 'litres'].includes(lot.unit) &&
+          d.vendors.some(
+            (vendor) =>
+              vendor.id === lot.vendorId &&
+              ['Active', 'Approved'].includes(vendor.status) &&
+              vendor.componentIds.includes(lot.componentId),
+          ) &&
+          materialQuantity(lot.procured) &&
+          materialQuantity(lot.required) &&
+          date(lot.receivedDate),
+        'Choose a unique lot, an assigned vendor/component and positive quantities.',
+      );
+      ensure(
+        !lot.productionBatchId || rawMaterialProduction(d, lot),
+        'Choose a production batch for the same vendor and component.',
+      );
+      const links = rawMaterialScope(lot);
+      const r = {
+        ...lot,
+        available: lot.procured,
+        reserved: 0,
+        consumed: 0,
+        rejected: 0,
+        qualityStatus: 'Pending' as const,
+      };
+      (d.rawMaterials ??= []).unshift(r);
+      event(
+        'raw-materials',
+        r.id,
+        'Incoming material recorded',
+        undefined,
+        r,
+        r.batchNo,
+        links,
+      );
+      break;
+    }
+    case 'raw-material-link':
+    case 'raw-material-quality':
+    case 'raw-material-consume': {
+      const lot = d.rawMaterials?.find((item) => item.id === c.id);
+      ensure(lot, 'Raw material lot was not found.');
+      rawMaterialScope(lot);
+      const r = { ...lot };
+      let action: string;
+      if (c.type === 'raw-material-link') {
+        const current = rawMaterialProduction(d, lot);
+        ensure(
+          !current || !lot.consumed || current.batch.id === c.batchId,
+          'A consumed lot cannot be moved to another batch.',
+        );
+        r.productionBatchId = c.batchId;
+        ensure(
+          rawMaterialProduction(d, r),
+          'Choose a production batch for the same vendor and component.',
+        );
+        action = 'Production batch linked';
+      } else if (c.type === 'raw-material-quality') {
+        r.qualityStatus = c.status;
+        action =
+          c.status === 'Passed' ? 'Incoming QC approved' : 'Incoming QC hold';
+      } else {
+        ensure(
+          lot.qualityStatus === 'Passed' &&
+            rawMaterialProduction(d, lot) &&
+            materialQuantity(c.quantity) &&
+            Math.round(c.quantity * 1000) <= Math.round(lot.available * 1000),
+          'Enter a positive quantity within the available balance of a QC-passed lot linked to production.',
+        );
+        r.available =
+          (Math.round(lot.available * 1000) - Math.round(c.quantity * 1000)) /
+          1000;
+        r.consumed =
+          (Math.round(lot.consumed * 1000) + Math.round(c.quantity * 1000)) /
+          1000;
+        action = 'Raw material consumed';
+      }
+      const links = rawMaterialScope(r);
+      put(d.rawMaterials!, r);
+      event('raw-materials', r.id, action, lot, r, r.batchNo, links);
+      break;
+    }
     case 'master': {
       const r = c.record;
       ensure(r.name.trim(), 'Name is required.');
@@ -502,6 +688,41 @@ export function execute(original: Data, s: Session, c: Command): Data {
         revisions: prev?.revisions ?? [],
       };
       verifyOrder(r, prev);
+      for (const line of r.items) {
+        if (!line.demandOrderId) continue;
+        const previous = prev?.items.find((item) => item.id === line.id);
+        if (
+          previous?.demandOrderId === line.demandOrderId &&
+          previous.componentId === line.componentId &&
+          previous.quantity === line.quantity
+        )
+          continue;
+        const demand = d.customerOrders!.find(
+          (item) => item.id === line.demandOrderId,
+        )!;
+        const requirement = demandRequirements(
+          { ...d, orders: d.orders.filter((item) => item.id !== r.id) },
+          demand,
+        );
+        const requested = sum(
+          r.items.filter(
+            (item) =>
+              item.demandOrderId === demand.id &&
+              item.componentId === line.componentId,
+          ),
+          (item) => item.quantity,
+        );
+        ensure(
+          r.status === 'Draft' &&
+            activeDemand(demand) &&
+            !requirement.missingProducts.length &&
+            requested <=
+              (requirement.components.find(
+                (item) => item.componentId === line.componentId,
+              )?.toSource ?? 0),
+          'Create a draft within the remaining verified shortage for this demand.',
+        );
+      }
       put(d.orders, r);
       const links = scope(r.vendorId, r.plantId);
       event(
@@ -706,6 +927,12 @@ export function execute(original: Data, s: Session, c: Command): Data {
       const prior =
         d.settings.milestones.find((m) => m.id === prev?.milestone)?.sequence ??
         -1;
+      if (
+        b.produced > (prev?.produced ?? 0) ||
+        (stage.sequence > prior && stage.sequence >= 4)
+      ) {
+        ensureMaterialsCleared(b.id);
+      }
       ensure(
         !d.settings.milestones.some(
           (m) =>
@@ -873,6 +1100,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
         'Approve inspected units before release.',
       );
       const b = batch(q.batchId);
+      ensureMaterialsCleared(b.id);
       const p = order(b.orderId);
       const r = d.releases.find((x) => x.inspectionId === q.id);
       ensure(
@@ -1281,6 +1509,19 @@ export function execute(original: Data, s: Session, c: Command): Data {
       const a = c.record;
       const links = scope(undefined, a.plantId);
       const prev = d.assemblies.find((x) => x.id === a.id);
+      if (a.demandOrderId) {
+        const demand = d.customerOrders?.find(
+          (order) => order.id === a.demandOrderId,
+        );
+        const bom = d.boms.find((record) => record.id === a.bomId);
+        ensure(
+          demand?.plantId === a.plantId &&
+            customerOrderLines(demand).some(
+              (line) => line.productId === bom?.productId,
+            ),
+          'Link demand for the assembly product and plant.',
+        );
+      }
       ensure(
         a.number.trim() &&
           !d.assemblies.some((x) => x.id !== a.id && x.number === a.number),

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assemblyReadiness } from '../src/lib/assembly-readiness';
+import { kpis } from '../src/lib/calculations';
 import { execute } from '../src/lib/commands';
 import { runGuided } from '../src/lib/demo';
 import { dateAt, demoAdmin, seed } from '../src/lib/seed';
@@ -57,6 +58,7 @@ test('competing assembly orders share usable stock and inbound supply, preservin
     [60, 40],
   );
   assert.equal(shared[1].components[0].projectedShortage, 20);
+  assert.equal(kpis(data).readiness, 8);
 });
 
 test('optional materials do not claim supply required by another assembly order', () => {

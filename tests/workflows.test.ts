@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
   activeSupplyVendors,
   allocated,
+  demandRequirements,
   dispatchAvailable,
+  eligibleSuppliers,
   exceptions,
   fulfillment,
   incomingShipments,
@@ -22,6 +24,7 @@ import { guided, runGuided } from '../src/lib/demo';
 import {
   admin,
   management,
+  qualityTeam,
   vendorCoordinator,
   vendorProduction,
 } from '../src/lib/model';
@@ -40,6 +43,161 @@ const walk = (steps: number) => {
   for (let i = 0; i < steps; i++) d = runGuided(d).data;
   return d;
 };
+test('demand creates one traceable draft for the shortage due by the target date', () => {
+  const data = walk(1);
+  const demand = data.customerOrders!.find(
+    (order) => order.id === 'guided-demand',
+  )!;
+  const issued = data.orders.find((order) => order.id === 'guided-po')!;
+  assert.equal(issued.items[0].demandOrderId, demand.id);
+  const supplierScope = {
+    ...data,
+    vendors: data.vendors.map((vendor) =>
+      vendor.id === 'v4'
+        ? vendor
+        : {
+            ...vendor,
+            componentIds: vendor.componentIds.filter((id) => id !== 'c4'),
+          },
+    ),
+  };
+  assert.deepEqual(
+    eligibleSuppliers(supplierScope, demand.plantId, 'c4').map(
+      (vendor) => vendor.id,
+    ),
+    ['v4'],
+  );
+  const unsourced = {
+    ...data,
+    orders: data.orders.filter((order) => order.id !== issued.id),
+  };
+  const draft = { ...issued, status: 'Draft' as const };
+  const drafted = execute(unsourced, demoAdmin, {
+    type: 'order',
+    record: draft,
+  });
+  const steering = demandRequirements(drafted, demand).components.find(
+    (item) => item.componentId === 'c4',
+  )!;
+  assert.deepEqual(
+    [steering.shortage, steering.sourced, steering.toSource],
+    [100, 100, 0],
+  );
+  assert.throws(
+    () =>
+      execute(drafted, demoAdmin, {
+        type: 'order',
+        record: {
+          ...draft,
+          id: 'duplicate-draft',
+          number: 'PO-DUPLICATE',
+          items: [{ ...draft.items[0], id: 'duplicate-line' }],
+        },
+      }),
+    /remaining verified shortage/,
+  );
+
+  const moving = walk(8);
+  const shipment = moving.shipments.find(
+    (record) => record.id === 'guided-shipment',
+  )!;
+  assert.equal(
+    demandRequirements(moving, demand).components.find(
+      (item) => item.componentId === 'c4',
+    )?.incoming,
+    90,
+  );
+  shipment.eta = dateAt(demand.targetDate, 1);
+  const delayed = demandRequirements(moving, demand).components.find(
+    (item) => item.componentId === 'c4',
+  )!;
+  assert.deepEqual(
+    [delayed.incoming, delayed.shortage, delayed.toSource],
+    [0, 100, 90],
+  );
+});
+
+test('raw-material QC is role scoped and a failed lot blocks production and consumption', () => {
+  const data = walk(3);
+  const lot = data.rawMaterials!.find((item) => item.id === 'guided-material')!;
+  const batch = data.batches.find((item) => item.id === 'guided-batch')!;
+  assert.deepEqual(
+    [lot.qualityStatus, lot.consumed, lot.available],
+    ['Passed', 80, 120],
+  );
+  const inspector = data.users.find((user) => user.role === qualityTeam)!;
+  const producer = data.users.find(
+    (user) => user.role === vendorProduction && user.vendorIds.includes('v4'),
+  )!;
+  const team = { role: qualityTeam, userId: inspector.id };
+  const vendor = {
+    role: vendorProduction,
+    userId: producer.id,
+    vendorId: 'v4',
+  };
+  assert.ok(
+    scoped(data, vendor).rawMaterials!.every((item) => item.vendorId === 'v4'),
+  );
+  assert.equal(
+    scoped(data, { ...vendor, plantId: 'p1' }).rawMaterials!.some(
+      (item) => item.id === lot.id,
+    ),
+    false,
+  );
+  assert.throws(
+    () =>
+      execute(data, vendor, {
+        type: 'raw-material-quality',
+        id: lot.id,
+        status: 'Failed',
+      }),
+    /role cannot/,
+  );
+  const held = execute(data, team, {
+    type: 'raw-material-quality',
+    id: lot.id,
+    status: 'Failed',
+  });
+  assert.ok(
+    held.notifications.some(
+      (notice) =>
+        notice.entity === 'raw-materials' && notice.entityId === lot.id,
+    ),
+  );
+  assert.throws(
+    () =>
+      execute(held, vendor, {
+        type: 'raw-material-consume',
+        id: lot.id,
+        quantity: 1,
+      }),
+    /QC-passed/,
+  );
+  assert.throws(
+    () =>
+      execute(held, vendor, {
+        type: 'batch',
+        record: { ...batch, produced: 41 },
+        note: '',
+      }),
+    /QC holds/,
+  );
+  const cleared = execute(held, team, {
+    type: 'raw-material-quality',
+    id: lot.id,
+    status: 'Passed',
+  });
+  const updated = execute(cleared, vendor, {
+    type: 'raw-material-consume',
+    id: lot.id,
+    quantity: 1.125,
+  });
+  assert.equal(
+    updated.rawMaterials!.find((item) => item.id === lot.id)?.consumed,
+    81.125,
+  );
+});
+
 test('seed references and quantities reconcile across every module', () => {
   const d = seed(day);
   assert.equal(d.plants.length, 3);

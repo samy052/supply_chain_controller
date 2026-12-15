@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { CheckCircle2, Columns3, List, Plus, ShieldCheck } from 'lucide-react';
 import {
@@ -23,10 +24,12 @@ import {
   dispatched,
   inspectable,
   percent,
+  rawMaterialProduction,
   released,
   sum,
 } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
+import { canRead } from '@/lib/navigation';
 import {
   qualityStatuses,
   type Data,
@@ -59,6 +62,7 @@ import {
   nextCode,
   RecordDialog,
   RecordLink,
+  RelatedRecords,
   Thread,
   type WorkspaceProps,
 } from './record-tools';
@@ -186,6 +190,11 @@ export function Production({
   const [vendor, setVendor] = useState(query.get('vendor') ?? '');
   const [component, setComponent] = useState(query.get('component') ?? '');
   const b = d.batches.find((b) => b.id === query.get('record'));
+  const materialLots = b
+    ? (d.rawMaterials ?? []).filter(
+        (lot) => rawMaterialProduction(d, lot)?.batch.id === b.id,
+      )
+    : [];
   const rows = d.batches.filter((b) => {
     const { order, line } = batchLink(d, b.id);
     return (
@@ -513,6 +522,51 @@ export function Production({
               ['Delay reason', b.delay || '—'],
             ]}
           />
+          <Panel title="Incoming raw materials">
+            {materialLots.some((lot) => lot.qualityStatus !== 'Passed') && (
+              <p className="muted">
+                Production is on material hold until linked lots pass incoming
+                QC.
+              </p>
+            )}
+            <div className="compact-list">
+              {materialLots.map((lot) => (
+                <div key={lot.id}>
+                  {canRead(s.role, 'raw-materials') ? (
+                    <RecordLink page="raw-materials" id={lot.id}>
+                      {lot.batchNo} · {lot.materialName}
+                    </RecordLink>
+                  ) : (
+                    <span>
+                      {lot.batchNo} · {lot.materialName}
+                    </span>
+                  )}
+                  <Status value={lot.qualityStatus} />
+                  <small>
+                    {number(lot.consumed)} {lot.unit} consumed
+                  </small>
+                </div>
+              ))}
+            </div>
+            {canRead(s.role, 'raw-materials') && (
+              <Link
+                className="button"
+                href={`/raw-materials/?production=${b.id}`}
+              >
+                Open Batch Materials
+              </Link>
+            )}
+          </Panel>
+          <RelatedRecords
+            session={s}
+            records={d.inspections
+              .filter((inspection) => inspection.batchId === b.id)
+              .map((inspection) => ({
+                page: 'quality',
+                id: inspection.id,
+                label: inspection.number,
+              }))}
+          />
           <Panel title="Production milestone history">
             <div className="padded">
               <ol className="timeline">
@@ -608,6 +662,7 @@ export function Quality({
   const rows = d.inspections.filter((q) => {
     const { order, line } = links(q);
     return (
+      (!query.get('batch') || q.batchId === query.get('batch')) &&
       (!status || q.status === status) &&
       (!query.get('vendor') || order?.vendorId === query.get('vendor')) &&
       (!query.get('plant') || order?.plantId === query.get('plant')) &&
@@ -627,6 +682,11 @@ export function Quality({
         title="Quality Inspection"
         description="Inspect eligible batches, record defects, and release accepted quantities."
       >
+        {canRead(s.role, 'raw-materials') && (
+          <Link className="button" href="/raw-materials/?qc=Pending">
+            Incoming Material QC
+          </Link>
+        )}
         {canAct(s, 'request') && (
           <button
             className="button primary"
@@ -1009,6 +1069,35 @@ export function Quality({
               ['Notes', q.notes || '—'],
             ]}
           />
+          <RelatedRecords
+            session={s}
+            records={[
+              ...(d.rawMaterials ?? [])
+                .filter(
+                  (lot) =>
+                    rawMaterialProduction(d, lot)?.batch.id === q.batchId,
+                )
+                .map((lot) => ({
+                  page: 'raw-materials',
+                  id: lot.id,
+                  label: lot.batchNo,
+                })),
+              ...d.batches
+                .filter((batch) => batch.id === q.batchId)
+                .flatMap((batch) => [
+                  { page: 'production', id: batch.id, label: batch.number },
+                  ...(released(d, batch.id) > 0
+                    ? [
+                        {
+                          page: 'finished-goods',
+                          id: batch.id,
+                          label: 'Finished goods · ' + batch.number,
+                        },
+                      ]
+                    : []),
+                ]),
+            ]}
+          />
           <Documents documents={q.documents} />
           <Thread data={d} session={s} entity="quality" id={q.id} />
           <Panel title="Quality activity">
@@ -1115,6 +1204,13 @@ export function FinishedGoods({
         >
           <div className="record-actions">
             <Status value={state(b.id)} />
+            {canAct(s, 'ship') &&
+              canRead(s.role, 'dispatch') &&
+              dispatchAvailable(d, b.id) > 0 && (
+                <Link className="button" href={`/dispatch/?batch=${b.id}`}>
+                  Plan Dispatch
+                </Link>
+              )}
             {canAct(s, 'finish') && (
               <button
                 className="button primary"
@@ -1171,6 +1267,27 @@ export function FinishedGoods({
               ['Labeling', f?.labeled ? 'Confirmed' : 'Pending'],
               ['Authorization', f?.authorized ? 'Authorized' : 'Pending'],
               ['Hold reason', f?.hold || '—'],
+            ]}
+          />
+          <RelatedRecords
+            session={s}
+            records={[
+              ...d.inspections
+                .filter((inspection) => inspection.batchId === b.id)
+                .map((inspection) => ({
+                  page: 'quality',
+                  id: inspection.id,
+                  label: inspection.number,
+                })),
+              ...d.shipments
+                .filter((shipment) =>
+                  shipment.items.some((item) => item.batchId === b.id),
+                )
+                .map((shipment) => ({
+                  page: 'shipments',
+                  id: shipment.id,
+                  label: shipment.number,
+                })),
             ]}
           />
           <History data={d} entity="finished-goods" id={b.id} />

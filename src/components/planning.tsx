@@ -1,14 +1,22 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { FlaskConical, Plus, Trash2 } from 'lucide-react';
-import { batchLink, readiness, type WhatIf } from '@/lib/calculations';
+import {
+  batchLink,
+  customerOrderLines,
+  readiness,
+  type WhatIf,
+} from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import type {
   AssemblyOrder,
   BillOfMaterials,
   BOMItem,
+  CustomerOrder,
   Data,
 } from '@/lib/model';
+import { canRead, moduleLabel } from '@/lib/navigation';
 import {
   act,
   dateLabel,
@@ -34,6 +42,10 @@ import {
 } from './record-tools';
 
 const aStatuses = ['Planned', 'Released', 'Completed', 'Cancelled'] as const;
+const finalAssemblyStatuses: readonly AssemblyOrder['status'][] = [
+  'Released',
+  'Completed',
+];
 const decisions = [
   'Request vendor follow-up',
   'Review alternative supplier',
@@ -269,12 +281,15 @@ export function Bom({
 function AssemblyForm({
   d,
   a,
+  demand,
   end,
 }: {
   d: Data;
   a?: AssemblyOrder;
+  demand?: CustomerOrder;
   end: () => void;
 }) {
+  const product = demand ? customerOrderLines(demand)[0] : undefined;
   return (
     <Form
       fields={[
@@ -308,6 +323,14 @@ function AssemblyForm({
           options(['Normal', 'High', 'Critical']),
         ),
         selectField('status', 'Status', options(aStatuses)),
+        selectField(
+          'demandOrderId',
+          'Source demand order',
+          (d.customerOrders ?? []).map((order) =>
+            option(order.id, order.number),
+          ),
+          false,
+        ),
         field('notes', 'Notes', 'textarea', false),
       ]}
       initial={{
@@ -315,6 +338,13 @@ function AssemblyForm({
         needBy: d.day,
         priority: 'Normal',
         status: 'Planned',
+        ...(demand && {
+          demandOrderId: demand.id,
+          plantId: demand.plantId,
+          needBy: demand.targetDate,
+          quantity: product?.quantity,
+          bomId: d.boms.find((bom) => bom.productId === product?.productId)?.id,
+        }),
         ...a,
       }}
       onClose={end}
@@ -325,6 +355,7 @@ function AssemblyForm({
             id: a?.id ?? uid(),
             number: f.number,
             bomId: f.bomId,
+            demandOrderId: f.demandOrderId || undefined,
             plantId: f.plantId,
             quantity: Number(f.quantity),
             needBy: f.needBy,
@@ -349,20 +380,30 @@ export function Assembly({
 }: WorkspaceProps) {
   const editor = useEditor();
   const [plant, setPlant] = useState(query.get('plant') ?? '');
+  const linkedDemand = d.customerOrders?.find(
+    (order) => order.id === query.get('demand'),
+  );
   const [status, setStatus] = useState('');
   const [what, setWhat] = useState<WhatIf>({});
   const [sim, setSim] = useState(false);
   const matrix = page === 'assembly-readiness';
-  const a = d.assemblies.find((a) => a.id === query.get('record'));
+  const finalAssembly = page === 'final-assembly';
+  const assemblyOrders = finalAssembly
+    ? d.assemblies.filter((order) =>
+        finalAssemblyStatuses.includes(order.status),
+      )
+    : d.assemblies;
+  const a = assemblyOrders.find((a) => a.id === query.get('record'));
   const selected = a ? readiness(d, a) : null;
   const projected = a ? readiness(d, a, what) : null;
   const product = (a: AssemblyOrder) =>
     d.products.find(
       (p) => p.id === d.boms.find((b) => b.id === a.bomId)?.productId,
     )?.name ?? '';
-  const rows = d.assemblies
+  const rows = assemblyOrders
     .filter(
       (a) =>
+        (!linkedDemand || a.demandOrderId === linkedDemand.id) &&
         (!plant || a.plantId === plant) &&
         (!status || (matrix ? readiness(d, a).status : a.status) === status) &&
         (!query.get('component') ||
@@ -408,14 +449,21 @@ export function Assembly({
   return (
     <>
       <PageTitle
-        title={matrix ? 'Assembly Readiness' : 'Assembly Orders'}
+        title={moduleLabel(page)}
         description={
-          matrix
-            ? 'Find material constraints and compare current buildability with the inbound forecast.'
-            : 'Set assembly demand and reserve component stock by production priority.'
+          finalAssembly
+            ? 'Review released and completed assembly orders by plant and status.'
+            : matrix
+              ? 'Find material constraints and compare current buildability with the inbound forecast.'
+              : 'Set assembly demand and reserve component stock by production priority.'
         }
       >
-        {!matrix && canAct(s, 'allocate-priority') && (
+        {finalAssembly && (
+          <Link className="button" href="/assembly-orders/">
+            Open Assembly Orders
+          </Link>
+        )}
+        {!matrix && !finalAssembly && canAct(s, 'allocate-priority') && (
           <button
             className="button"
             onClick={() =>
@@ -452,12 +500,12 @@ export function Assembly({
             Allocate by priority
           </button>
         )}
-        {!matrix && canAct(s, 'assembly') && (
+        {!matrix && !finalAssembly && canAct(s, 'assembly') && (
           <button
             className="button primary"
             onClick={() =>
               editor.show('Create assembly order', (end) => (
-                <AssemblyForm d={d} end={end} />
+                <AssemblyForm d={d} demand={linkedDemand} end={end} />
               ))
             }
           >
@@ -480,7 +528,9 @@ export function Assembly({
           options={options(
             matrix
               ? ['Ready', 'Partially Ready', 'Not Ready', 'At Risk', 'Blocked']
-              : aStatuses,
+              : finalAssembly
+                ? finalAssemblyStatuses
+                : aStatuses,
           )}
           placeholder="All statuses"
         />
@@ -535,7 +585,7 @@ export function Assembly({
           close={close}
         >
           <div className="record-actions">
-            <Status value={selected.status} />
+            <Status value={finalAssembly ? a.status : selected.status} />
             {canAct(s, 'assembly') && (
               <button
                 className="button"
@@ -613,6 +663,14 @@ export function Assembly({
               <FlaskConical size={16} /> What-if analysis
             </button>
           </div>
+          {canRead(s.role, 'customer-orders') &&
+            (d.customerOrders ?? [])
+              .filter((order) => order.id === a.demandOrderId)
+              .map((order) => (
+                <RecordLink key={order.id} page="customer-orders" id={order.id}>
+                  {order.number}
+                </RecordLink>
+              ))}
           <div className="summary-strip">
             <div>
               <span>Planned</span>

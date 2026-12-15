@@ -405,6 +405,7 @@ export type Field = {
   options?: { value: string; label: string }[];
   hint?: string;
   min?: number;
+  step?: number | 'any';
 };
 export function Form({
   fields,
@@ -487,6 +488,7 @@ export function Form({
               <input
                 type={f.type ?? 'text'}
                 min={f.min ?? (f.type === 'number' ? 0 : undefined)}
+                step={f.step}
                 {...register(f.key)}
               />
             )}

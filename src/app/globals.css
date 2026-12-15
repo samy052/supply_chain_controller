@@ -296,6 +296,10 @@ small {
 .nav-group {
   margin-top: 8px;
 }
+.nav-standalone {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
 .nav-heading,
 .nav-heading-btn {
   display: flex;

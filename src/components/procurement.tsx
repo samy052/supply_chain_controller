@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import {
@@ -16,6 +17,7 @@ import { canAct, ensure, uid } from '@/lib/commands';
 import {
   activeSupplyVendors,
   batchLink,
+  eligibleSuppliers,
   fulfillment,
   latestCommit,
   percent,
@@ -25,11 +27,13 @@ import {
   sum,
 } from '@/lib/calculations';
 import type {
+  CustomerOrder,
   Data,
   PurchaseOrder,
   PurchaseOrderItem,
   Vendor,
 } from '@/lib/model';
+import { canRead } from '@/lib/navigation';
 import {
   act,
   dateLabel,
@@ -55,6 +59,7 @@ import {
   nextCode,
   RecordDialog,
   RecordLink,
+  RelatedRecords,
   TabBar,
   Thread,
   type WorkspaceProps,
@@ -78,27 +83,45 @@ const vendorStatuses = [
   'Inactive',
   'Suspended',
 ] as const;
-function PurchaseOrderForm({
+export function PurchaseOrderForm({
   data,
   initial,
+  demand,
   close,
 }: {
   data: Data;
   initial?: PurchaseOrder;
+  demand?: { order: CustomerOrder; componentId: string; quantity: number };
   close: () => void;
 }) {
   const [lines, setLines] = useState<PurchaseOrderItem[]>(
     initial?.items ?? [
-      { id: uid(), componentId: '', quantity: 0, required: '', schedules: [] },
+      {
+        id: uid(),
+        componentId: demand?.componentId ?? '',
+        demandOrderId: demand?.order.id,
+        quantity: demand?.quantity ?? 0,
+        required: '',
+        schedules: [],
+      },
     ],
   );
   const edit = (id: string, values: Partial<PurchaseOrderItem>) =>
     setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...values } : l)));
   const [scheduleLine, setScheduleLine] = useState('');
-  const [selectedVendor, setSelectedVendor] = useState(initial?.vendorId ?? '');
+  const suppliers = demand
+    ? eligibleSuppliers(data, demand.order.plantId, demand.componentId)
+    : data.vendors.filter((vendor) =>
+        ['Active', 'Approved'].includes(vendor.status),
+      );
+  const defaultVendor = suppliers.length === 1 && demand ? suppliers[0].id : '';
+  const [selectedVendor, setSelectedVendor] = useState(
+    initial?.vendorId ?? defaultVendor,
+  );
   const available = data.components.filter(
     (c) =>
       c.active &&
+      (!demand || c.id === demand.componentId) &&
       (!selectedVendor ||
         data.vendors
           .find((v) => v.id === selectedVendor)
@@ -107,6 +130,7 @@ function PurchaseOrderForm({
   const activePlants = data.plants.filter(
     (p) =>
       p.active &&
+      (!demand || p.id === demand.order.plantId) &&
       (!selectedVendor ||
         data.vendors
           .find((v) => v.id === selectedVendor)
@@ -116,20 +140,12 @@ function PurchaseOrderForm({
     <Form
       fields={[
         field('number', 'PO number'),
-        selectField(
-          'vendorId',
-          'Vendor',
-          entities(
-            data.vendors.filter((v) =>
-              ['Active', 'Approved'].includes(v.status),
-            ),
-          ),
-        ),
+        selectField('vendorId', 'Vendor', entities(suppliers)),
         selectField('plantId', 'Delivery plant', entities(activePlants)),
         field('date', 'Order date', 'date'),
         field('required', 'Required delivery date', 'date'),
         selectField('priority', 'Priority', priorities),
-        ...(!initial
+        ...(!initial && !demand
           ? [selectField('status', 'Save as', options(['Draft', 'Issued']))]
           : []),
         field('notes', 'Notes', 'textarea', false),
@@ -137,8 +153,20 @@ function PurchaseOrderForm({
       initial={{
         number: nextCode('PO-' + data.day.slice(0, 4) + '-', data.orders, 4201),
         date: data.day,
-        plantId: data.plants.find((p) => p.active)?.id ?? '',
-        priority: 'Normal',
+        vendorId: defaultVendor,
+        plantId:
+          demand?.order.plantId ?? data.plants.find((p) => p.active)?.id ?? '',
+        required: demand
+          ? demand.order.targetDate < data.day
+            ? data.day
+            : demand.order.targetDate
+          : '',
+        priority:
+          demand?.order.priority === 'Urgent'
+            ? 'Critical'
+            : demand?.order.priority === 'High'
+              ? 'High'
+              : 'Normal',
         status: 'Issued',
         ...initial,
       }}
@@ -146,7 +174,13 @@ function PurchaseOrderForm({
       onSelect={(key, value) => {
         if (key === 'vendorId') setSelectedVendor(value);
       }}
-      label={initial ? 'Save purchase order' : 'Create purchase order'}
+      label={
+        initial
+          ? 'Save purchase order'
+          : demand
+            ? 'Create draft PO'
+            : 'Create purchase order'
+      }
       onSave={(f) => {
         ensure(
           lines.every((l) => l.componentId && l.quantity > 0),
@@ -164,7 +198,9 @@ function PurchaseOrderForm({
           date: f.date,
           required: f.required,
           priority: f.priority as PurchaseOrder['priority'],
-          status: initial?.status ?? (f.status as PurchaseOrder['status']),
+          status:
+            initial?.status ??
+            (demand ? 'Draft' : (f.status as PurchaseOrder['status'])),
           items,
           notes: f.notes,
           revisions: initial?.revisions ?? [],
@@ -178,24 +214,26 @@ function PurchaseOrderForm({
       <div className="form-section">
         <div className="section-bar">
           <h3>Line items</h3>
-          <button
-            type="button"
-            className="button"
-            onClick={() =>
-              setLines([
-                ...lines,
-                {
-                  id: uid(),
-                  componentId: '',
-                  quantity: 0,
-                  required: '',
-                  schedules: [],
-                },
-              ])
-            }
-          >
-            <Plus size={15} /> Add line
-          </button>
+          {!demand && (
+            <button
+              type="button"
+              className="button"
+              onClick={() =>
+                setLines([
+                  ...lines,
+                  {
+                    id: uid(),
+                    componentId: '',
+                    quantity: 0,
+                    required: '',
+                    schedules: [],
+                  },
+                ])
+              }
+            >
+              <Plus size={15} /> Add line
+            </button>
+          )}
         </div>
         {lines.map((l, i) => {
           const c = data.components.find((c) => c.id === l.componentId);
@@ -347,6 +385,7 @@ function PurchaseOrderForm({
   );
 }
 export function PurchaseOrders({
+  page,
   data: d,
   session: s,
   query,
@@ -354,17 +393,31 @@ export function PurchaseOrders({
   close,
 }: WorkspaceProps) {
   const editor = useEditor();
-  const [status, setStatus] = useState(query.get('status') ?? '');
+  const acknowledgmentQueue = page === 'vendor-acknowledgment';
+  const [statusFilter, setStatus] = useState(query.get('status') ?? '');
+  const status = acknowledgmentQueue ? 'Issued' : statusFilter;
   const [vendor, setVendor] = useState(query.get('vendor') ?? '');
   const [plant, setPlant] = useState(query.get('plant') ?? '');
   const [component, setComponent] = useState(query.get('component') ?? '');
   const p = d.orders.find((p) => p.id === query.get('record'));
+  const linkedBatches = p
+    ? d.batches.filter((batch) => batch.orderId === p.id)
+    : [];
+  const linkedShipments = p
+    ? d.shipments.filter((shipment) =>
+        shipment.items.some(
+          (item) => batchLink(d, item.batchId).order?.id === p.id,
+        ),
+      )
+    : [];
   const roleEdit = canAct(s, 'order');
   const rows = d.orders.filter(
     (p) =>
       (!vendor || p.vendorId === vendor) &&
       (!plant || p.plantId === plant) &&
       (!component || p.items.some((i) => i.componentId === component)) &&
+      (!query.get('demand') ||
+        p.items.some((line) => line.demandOrderId === query.get('demand'))) &&
       (!status ||
         (status === 'Open' &&
           !['Draft', 'Closed', 'Cancelled', 'Fulfilled'].includes(
@@ -414,10 +467,16 @@ export function PurchaseOrders({
   return (
     <>
       <PageTitle
-        title="Purchase Orders"
-        description="Issue component orders, track vendor commitments, and reconcile fulfillment."
+        title={
+          acknowledgmentQueue ? 'Vendor Acknowledgment' : 'Purchase Orders'
+        }
+        description={
+          acknowledgmentQueue
+            ? 'Open an issued purchase order to review quantities and confirm vendor delivery commitments.'
+            : 'Issue component orders, track vendor commitments, and reconcile fulfillment.'
+        }
       >
-        {roleEdit && (
+        {roleEdit && !acknowledgmentQueue && (
           <button
             className="button primary"
             onClick={() =>
@@ -454,15 +513,18 @@ export function PurchaseOrders({
           options={entities(d.components)}
           placeholder="All components"
         />
-        <Select
-          label="Status"
-          value={status}
-          onChange={setStatus}
-          options={options(['Open', ...orderStatuses])}
-          placeholder="All statuses"
-        />
+        {!acknowledgmentQueue && (
+          <Select
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={options(['Open', ...orderStatuses])}
+            placeholder="All statuses"
+          />
+        )}
       </div>
       {(() => {
+        if (acknowledgmentQueue) return null;
         const statusSummary = [
           'Issued',
           'Acknowledged',
@@ -576,7 +638,7 @@ export function PurchaseOrders({
         );
       })()}
       <Table
-        filename="purchase-orders"
+        filename={page}
         rows={rows}
         open={(p) => open(p.id)}
         columns={[
@@ -750,6 +812,48 @@ export function PurchaseOrders({
               ['Notes', p.notes || '—'],
             ]}
           />
+          <RelatedRecords
+            session={s}
+            records={[
+              ...d.vendors
+                .filter((vendor) => vendor.id === p.vendorId)
+                .map((vendor) => ({
+                  page: 'vendors',
+                  id: vendor.id,
+                  label: vendor.name,
+                })),
+              ...(d.customerOrders ?? [])
+                .filter((order) =>
+                  p.items.some((item) => item.demandOrderId === order.id),
+                )
+                .map((order) => ({
+                  page: 'customer-orders',
+                  id: order.id,
+                  label: order.number,
+                })),
+              ...linkedBatches.map((batch) => ({
+                page: 'production',
+                id: batch.id,
+                label: batch.number,
+              })),
+              ...linkedShipments.map((shipment) => ({
+                page: 'shipments',
+                id: shipment.id,
+                label: shipment.number,
+              })),
+              ...d.receipts
+                .filter((receipt) =>
+                  linkedShipments.some(
+                    (shipment) => shipment.id === receipt.shipmentId,
+                  ),
+                )
+                .map((receipt) => ({
+                  page: 'goods-receipts',
+                  id: receipt.id,
+                  label: receipt.number,
+                })),
+            ]}
+          />
           <Panel title="Line items">
             <div className="table-scroll">
               <table>
@@ -791,6 +895,18 @@ export function PurchaseOrders({
                       <tr key={i.id}>
                         <td>
                           {c?.name} <small className="muted">{c?.code}</small>
+                          {canRead(s.role, 'customer-orders') &&
+                            (d.customerOrders ?? [])
+                              .filter((order) => order.id === i.demandOrderId)
+                              .map((order) => (
+                                <RecordLink
+                                  key={order.id}
+                                  page="customer-orders"
+                                  id={order.id}
+                                >
+                                  {order.number}
+                                </RecordLink>
+                              ))}
                         </td>
                         <td>
                           {c?.revision} / {c?.unit}
@@ -989,6 +1105,12 @@ export function Vendors({
   const v = d.vendors.find((v) => v.id === query.get('record'));
   const writable = canAct(s, 'master');
   const supplyVendors = activeSupplyVendors(d);
+  const supplierPlant = query.get('plant') ?? '';
+  const supplierComponent = query.get('component') ?? '';
+  const eligible =
+    supplierPlant && supplierComponent && query.get('eligible') === '1'
+      ? eligibleSuppliers(d, supplierPlant, supplierComponent)
+      : d.vendors;
   const tabs = [
     'Overview',
     'Purchase Orders',
@@ -1076,7 +1198,7 @@ export function Vendors({
       </div>
       <Table
         filename="vendors"
-        rows={d.vendors.filter(
+        rows={eligible.filter(
           (v) =>
             (!status ||
               (status === 'Active supply'
@@ -1161,6 +1283,27 @@ export function Vendors({
               </>
             )}
           </div>
+          {canRead(s.role, 'raw-materials') && (
+            <Link className="button" href={`/raw-materials/?vendor=${v.id}`}>
+              Vendor Raw Materials
+            </Link>
+          )}
+          <RelatedRecords
+            session={s}
+            records={(d.customerOrders ?? [])
+              .filter((order) =>
+                d.orders.some(
+                  (po) =>
+                    po.vendorId === v.id &&
+                    po.items.some((item) => item.demandOrderId === order.id),
+                ),
+              )
+              .map((order) => ({
+                page: 'customer-orders',
+                id: order.id,
+                label: order.number,
+              }))}
+          />
           <TabBar tabs={tabs} value={tab} onChange={setTab} />
           {tab === 'Overview' && (
             <>

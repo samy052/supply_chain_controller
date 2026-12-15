@@ -201,7 +201,7 @@ function Shell({
   );
   const current = modules.find((m) => m.key === page);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
-    Overview: true,
+    'Component Requirements': true,
     'AI Assistant': true,
     ...(current?.group ? { [current.group]: true } : {}),
   }));
@@ -319,23 +319,29 @@ function Shell({
             const items = group.items.filter((m) =>
               canRead(session.role, m.key),
             );
-            const isOpen = collapsed || Boolean(openGroups[group.label]);
+            const isOpen =
+              group.standalone || collapsed || Boolean(openGroups[group.label]);
             return (
               items.length > 0 && (
-                <div key={group.label} className="nav-group">
-                  <button
-                    type="button"
-                    className="nav-heading-btn"
-                    onClick={() => toggleGroup(group.label)}
-                    aria-expanded={isOpen}
-                  >
-                    <span>{group.label}</span>
-                    {isOpen ? (
-                      <ChevronDown size={13} />
-                    ) : (
-                      <ChevronRight size={13} />
-                    )}
-                  </button>
+                <div
+                  key={group.label}
+                  className={group.standalone ? 'nav-group nav-standalone' : 'nav-group'}
+                >
+                  {!group.standalone && (
+                    <button
+                      type="button"
+                      className="nav-heading-btn"
+                      onClick={() => toggleGroup(group.label)}
+                      aria-expanded={isOpen}
+                    >
+                      <span>{group.label}</span>
+                      {isOpen ? (
+                        <ChevronDown size={13} />
+                      ) : (
+                        <ChevronRight size={13} />
+                      )}
+                    </button>
+                  )}
                   {isOpen &&
                     items.map((m) => (
                       <Link
@@ -380,8 +386,12 @@ function Shell({
               <Menu size={21} />
             </button>
             <div className="breadcrumb">
-              <span>{current?.group ?? 'Overview'}</span>
-              <ChevronRight size={14} />
+              {(!current || current.group !== current.label) && (
+                <>
+                  <span>{current?.group ?? 'Overview'}</span>
+                  <ChevronRight size={14} />
+                </>
+              )}
               <strong>{moduleLabel(page)}</strong>
             </div>
           </div>

@@ -110,6 +110,7 @@ export interface PurchaseOrderRevision {
 export interface PurchaseOrderItem {
   id: string;
   componentId: string;
+  demandOrderId?: string;
   quantity: number;
   required: string;
   committed?: string;
@@ -329,6 +330,7 @@ export interface AssemblyOrder {
   id: string;
   number: string;
   bomId: string;
+  demandOrderId?: string;
   plantId: string;
   quantity: number;
   needBy: string;

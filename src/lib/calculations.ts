@@ -7,9 +7,11 @@ import {
   type Exception,
   type GoodsReceipt,
   type PurchaseOrder,
+  type RawMaterialBatch,
   type Session,
   type Shipment,
 } from './model';
+import { assemblyReadiness } from './assembly-readiness';
 import { isVendor } from './navigation';
 import { dateAt } from './seed';
 
@@ -44,6 +46,22 @@ export const batchLink = (d: Data, batchId: string) => {
     component: d.components.find((c) => c.id === line?.componentId),
   };
 };
+export const rawMaterialProduction = (d: Data, lot: RawMaterialBatch) => {
+  if (!lot.productionBatchId) return undefined;
+  const { batch, order, line } = batchLink(d, lot.productionBatchId);
+  return batch &&
+    order?.vendorId === lot.vendorId &&
+    line?.componentId === lot.componentId
+    ? { batch, order }
+    : undefined;
+};
+export const hasRawMaterialHold = (d: Data, batchId: string) =>
+  (d.rawMaterials ?? []).some(
+    (lot) =>
+      lot.productionBatchId === batchId &&
+      lot.qualityStatus !== 'Passed' &&
+      rawMaterialProduction(d, lot),
+  );
 export const allocated = (d: Data, batchId: string, except?: string) =>
   sum(
     d.shipments.filter((s) => s.id !== except && s.status !== 'Cancelled'),
@@ -135,6 +153,7 @@ export const readyGross = (d: Data, batchId: string) => {
     !f?.packed ||
     !f.labeled ||
     f.hold ||
+    hasRawMaterialHold(d, batchId) ||
     (d.settings.authorization && !f.authorized)
   )
     return 0;
@@ -320,6 +339,144 @@ export function inventory(
     updated: receipts.at(-1)?.receipt.date ?? d.day,
   };
 }
+
+export const eligibleSuppliers = (
+  d: Data,
+  plantId: string,
+  componentId: string,
+) =>
+  d.vendors.filter(
+    (vendor) =>
+      ['Active', 'Approved'].includes(vendor.status) &&
+      vendor.plantIds.includes(plantId) &&
+      vendor.componentIds.includes(componentId),
+  );
+
+export const activeDemand = (order: CustomerOrder) =>
+  ['Confirmed', 'In Fulfillment', 'Shortage Risk'].includes(order.status);
+
+export function demandRequirements(d: Data, order: CustomerOrder) {
+  const requirements = new Map<
+    string,
+    { required: number; mandatory: number }
+  >();
+  const missing = new Set<string>();
+  const committedToShipments = new Map<string, number>();
+  for (const shipment of d.shipments) {
+    if (
+      shipment.plantId !== order.plantId ||
+      ['Delivered', 'Cancelled'].includes(shipment.status)
+    )
+      continue;
+    for (const item of shipment.items) {
+      const { line } = batchLink(d, item.batchId);
+      if (line?.demandOrderId !== order.id) continue;
+      const remaining = Math.max(0, item.quantity - physical(d, item.id));
+      committedToShipments.set(
+        line.id,
+        (committedToShipments.get(line.id) ?? 0) + remaining,
+      );
+    }
+  }
+  for (const line of customerOrderLines(order)) {
+    const bom = d.boms.find((item) => item.productId === line.productId);
+    if (!bom?.items.some((item) => item.mandatory)) missing.add(line.productId);
+    for (const item of bom?.items ?? []) {
+      const quantity = line.quantity * item.perUnit;
+      const requirement = requirements.get(item.componentId) ?? {
+        required: 0,
+        mandatory: 0,
+      };
+      requirement.required += quantity;
+      if (item.mandatory) requirement.mandatory += quantity;
+      requirements.set(item.componentId, requirement);
+    }
+  }
+  return {
+    missingProducts: [...missing],
+    components: [...requirements.entries()].map(
+      ([componentId, requirement]) => {
+        const { available } = inventory(d, order.plantId, componentId);
+        const inbound = incomingShipments(
+          d,
+          order.plantId,
+          componentId,
+          order.targetDate,
+        ).filter(({ shipment }) => shipment.eta >= d.day);
+        const incoming = sum(inbound, (item) => item.quantity);
+        const shortage = Math.max(
+          0,
+          requirement.mandatory - available - incoming,
+        );
+        const sourced = sum(
+          d.orders.filter(
+            (po) =>
+              po.plantId === order.plantId &&
+              !['Cancelled', 'Closed'].includes(po.status),
+          ),
+          (po) =>
+            sum(
+              po.items.filter(
+                (line) =>
+                  line.demandOrderId === order.id &&
+                  line.componentId === componentId,
+              ),
+              (line) => {
+                const sourcingDate =
+                  order.targetDate < d.day ? d.day : order.targetDate;
+                if (
+                  (line.committed ?? latestCommit(po) ?? line.required) >
+                  sourcingDate
+                )
+                  return 0;
+                return Math.max(
+                  0,
+                  lineFulfillment(d, po, line.id).outstanding -
+                    (committedToShipments.get(line.id) ?? 0),
+                );
+              },
+            ),
+        );
+        return {
+          componentId,
+          name:
+            d.components.find((item) => item.id === componentId)?.name ??
+            componentId,
+          ...requirement,
+          available,
+          incoming,
+          shortage,
+          sourced,
+          toSource: Math.max(0, shortage - sourced),
+        };
+      },
+    ),
+  };
+}
+
+export function matchesDemandFilters(
+  order: CustomerOrder,
+  filters: {
+    type?: string;
+    status?: string;
+    plant?: string;
+    product?: string;
+    from?: string;
+    to?: string;
+  },
+) {
+  return (
+    (!filters.type || order.type === filters.type) &&
+    (!filters.status || order.status === filters.status) &&
+    (!filters.plant || order.plantId === filters.plant) &&
+    (!filters.from || order.targetDate >= filters.from) &&
+    (!filters.to || order.targetDate <= filters.to) &&
+    (!filters.product ||
+      customerOrderLines(order).some(
+        (line) => line.productId === filters.product,
+      ))
+  );
+}
 export interface WhatIf {
   quantity?: number;
   by?: string;
@@ -418,7 +575,7 @@ export function readiness(d: Data, a: AssemblyOrder, what: WhatIf = {}) {
               : 'Blocked',
   };
 }
-export function exceptions(d: Data) {
+export function exceptions(d: Data, assemblies = assemblyReadiness(d)) {
   const result: Exception[] = [];
   const add = (
     type: string,
@@ -631,10 +788,39 @@ export function exceptions(d: Data) {
         links,
       );
   }
-  for (const a of d.assemblies.filter(
-    (a) => a.status !== 'Cancelled' && a.status !== 'Completed',
-  ))
-    for (const row of readiness(d, a).rows.filter(
+  for (const lot of d.rawMaterials ?? []) {
+    if (lot.qualityStatus !== 'Failed') continue;
+    const production = rawMaterialProduction(d, lot);
+    add(
+      'Raw material QC hold',
+      'raw-materials',
+      lot.id,
+      'High',
+      'Review the failed lot and replace or recheck it before continuing production.',
+      {
+        vendorId: lot.vendorId,
+        componentId: lot.componentId,
+        plantId: production?.order.plantId,
+        orderId: production?.order.id,
+      },
+    );
+  }
+  for (const demand of (d.customerOrders ?? []).filter(activeDemand)) {
+    const { components, missingProducts } = demandRequirements(d, demand);
+    if (missingProducts.length) continue;
+    for (const row of components.filter((item) => item.toSource > 0)) {
+      add(
+        'Demand component shortage',
+        'customer-orders',
+        demand.id,
+        'High',
+        `Source ${row.toSource} more units of ${row.name} for ${demand.number} by ${demand.targetDate}.`,
+        { plantId: demand.plantId, componentId: row.componentId },
+      );
+    }
+  }
+  for (const { order: a, components } of assemblies)
+    for (const row of components.filter(
       (r) => r.mandatory && r.projectedShortage > 0,
     )) {
       const order = d.orders.find(
@@ -721,6 +907,20 @@ export function scoped(d: Data, s: Session): Data {
     shipments,
     receipts,
     assemblies,
+    customerOrders: vendor
+      ? []
+      : d.customerOrders?.filter((order) => !plant || order.plantId === plant),
+    rawMaterials: d.rawMaterials?.filter((lot) => {
+      if (vendor && lot.vendorId !== vendor) return false;
+      if (!plant) return true;
+      const production = rawMaterialProduction(d, lot);
+      return production
+        ? production.order.plantId === plant
+        : d.vendors.some(
+            (supplier) =>
+              supplier.id === lot.vendorId && supplier.plantIds.includes(plant),
+          );
+    }),
     omittedShipments,
     vendors: d.vendors.filter(
       (v) =>
@@ -937,10 +1137,8 @@ export function kpis(d: Data) {
     (s) => departed(s) && s.status !== 'Delivered',
   );
   const scores = d.vendors.map((v) => scorecard(d, v.id));
-  const assemblies = d.assemblies
-    .filter((a) => a.status !== 'Cancelled' && a.status !== 'Completed')
-    .map((a) => readiness(d, a));
-  const risks = exceptions(d).filter((e) => e.active);
+  const assemblies = assemblyReadiness(d);
+  const risks = exceptions(d, assemblies).filter((e) => e.active);
   const checks = d.inspections.filter((q) => q.inspected > 0);
   const delivered = d.shipments.filter((s) => s.delivered);
   return {
@@ -969,7 +1167,7 @@ export function kpis(d: Data) {
     ).length,
     readiness: percent(
       sum(assemblies, (a) => a.current),
-      sum(assemblies, (a) => a.quantity),
+      sum(assemblies, (a) => a.order.quantity),
     ),
     score: scores.length
       ? Math.round(sum(scores, (s) => s.score) / scores.length)

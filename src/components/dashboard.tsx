@@ -36,15 +36,19 @@ import {
   customerOrderLines,
   exceptions,
   kpis,
+  matchesDemandFilters,
   percent,
   pipeline,
   poStatus,
-  readiness,
-  scoped,
   scorecard,
   shipmentRisk,
   sum,
 } from '@/lib/calculations';
+import { assemblyReadiness } from '@/lib/assembly-readiness';
+import {
+  dashboardFilterDefaults as defaults,
+  filterDashboardData,
+} from '@/lib/dashboard-filters';
 import { canRead, isVendor } from '@/lib/navigation';
 import { dateAt } from '@/lib/seed';
 import type { Data, Session } from '@/lib/model';
@@ -101,111 +105,18 @@ function ChartTip({
     </div>
   ) : null;
 }
-type Filters = {
-  plant: string;
-  component: string;
-  product: string;
-  po: string;
-  status: string;
-  risk: string;
-  from: string;
-  to: string;
-};
-const defaults: Filters = {
-  plant: '',
-  component: '',
-  product: '',
-  po: '',
-  status: '',
-  risk: '',
-  from: '',
-  to: '',
-};
-function filteredData(data: Data, filters: Filters, session: Session) {
-  let d = filters.plant && !session.plantId
-    ? scoped(data, { ...session, plantId: filters.plant })
-    : data;
-  if (!Object.entries(filters).some(([key, v]) => key !== 'plant' && v))
-    return d;
-  const bomIds = d.boms
-    .filter((b) => !filters.product || b.productId === filters.product)
-    .map((b) => b.id);
-  const componentIds = d.boms
-    .filter((b) => bomIds.includes(b.id))
-    .flatMap((b) => b.items.map((i) => i.componentId));
-  const risk = filters.risk
-    ? exceptions(d).filter((e) => e.active && e.severity === filters.risk)
-    : [];
-  const orders = d.orders
-    .filter(
-      (o) =>
-        (!filters.po || o.id === filters.po) &&
-        (!filters.status || poStatus(d, o) === filters.status) &&
-        (!filters.from || o.required >= filters.from) &&
-        (!filters.to || o.required <= filters.to) &&
-        (!filters.risk ||
-          risk.some(
-            (e) =>
-              e.orderId === o.id || (!e.orderId && e.vendorId === o.vendorId),
-          )),
-    )
-    .map((o) => ({
-      ...o,
-      items: o.items.filter(
-        (i) =>
-          (!filters.component || i.componentId === filters.component) &&
-          (!filters.product || componentIds.includes(i.componentId)),
-      ),
-    }))
-    .filter((o) => o.items.length);
-  const batches = d.batches.filter((b) =>
-    orders.some((o) => o.items.some((i) => i.id === b.itemId)),
-  );
-  const shipments = d.shipments
-    .map((s) => ({
-      ...s,
-      items: s.items.filter((i) => batches.some((b) => b.id === i.batchId)),
-    }))
-    .filter((s) => s.items.length);
-  const assemblies = d.assemblies.filter(
-    (a) =>
-      bomIds.includes(a.bomId) &&
-      (!filters.component ||
-        d.boms
-          .find((b) => b.id === a.bomId)
-          ?.items.some((i) => i.componentId === filters.component)),
-  );
-  d = {
-    ...d,
-    orders,
-    batches,
-    shipments,
-    assemblies,
-    vendors: d.vendors.filter(
-      (v) => orders.some((o) => o.vendorId === v.id),
-    ),
-    inspections: d.inspections.filter((q) =>
-      batches.some((b) => b.id === q.batchId),
-    ),
-    receipts: d.receipts.filter((r) =>
-      shipments.some((s) => s.id === r.shipmentId),
-    ),
-    finished: d.finished.filter((f) => batches.some((b) => b.id === f.batchId)),
-  };
-  return d;
-}
-
 function dashboardLink(
   session: Session,
   path: string,
   fallback = 'dashboard',
-  filters?: { plant: string; component: string },
+  filters?: Record<string, string>,
 ) {
   const [module, query] = path.split('?');
   if (!canRead(session.role, module)) return `/${fallback}/`;
   const params = new URLSearchParams(query);
-  if (filters?.plant) params.set('plant', filters.plant);
-  if (filters?.component) params.set('component', filters.component);
+  for (const [key, value] of Object.entries(filters ?? {})) {
+    if (value) params.set(key, value);
+  }
   return `/${module}/${params.size ? '?' + params.toString() : ''}`;
 }
 
@@ -221,7 +132,7 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const isVendorView = Boolean(activeVendorId);
   const kpiPlant = session.plantId || filters.plant;
   const kpiData = useMemo(
-    () => (clients ? data : filteredData(data, filters, session)),
+    () => (clients ? data : filterDashboardData(data, filters, session)),
     [clients, data, filters, session],
   );
   const metrics = useMemo(() => kpis(kpiData), [kpiData]);
@@ -330,17 +241,16 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
       ),
     },
   ];
+  const clientFilters = {
+    type: 'Customer Order',
+    plant: kpiPlant,
+    product: filters.product,
+    from: filters.from,
+    to: filters.to,
+  };
   const clientOrders = clients
-    ? (data.customerOrders ?? []).filter(
-        (order) =>
-          order.type === 'Customer Order' &&
-          (!kpiPlant || order.plantId === kpiPlant) &&
-          (!filters.from || order.targetDate >= filters.from) &&
-          (!filters.to || order.targetDate <= filters.to) &&
-          (!filters.product ||
-            customerOrderLines(order).some(
-              (line) => line.productId === filters.product,
-            )),
+    ? (data.customerOrders ?? []).filter((order) =>
+        matchesDemandFilters(order, clientFilters),
       )
     : [];
   const clientPath = 'customer-orders?type=Customer+Order';
@@ -399,16 +309,24 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
     sparkColor: '',
   }));
   const heroCards = clients ? clientCards : vendorCards;
-  const set = (key: keyof Filters, value: string) =>
+  const set = (key: keyof typeof defaults, value: string) =>
     setFilters((f) => ({ ...f, [key]: value }));
   const selectKpiPlant = useCallback((plant: string) => {
     setFilters((current) => ({ ...current, plant }));
   }, []);
   const kpiLink = (path: string) =>
-    dashboardLink(session, path, 'dashboard', {
-      plant: kpiPlant,
-      component: clients ? '' : filters.component,
-    });
+    dashboardLink(
+      session,
+      path,
+      'dashboard',
+      clients
+        ? clientFilters
+        : Object.fromEntries(
+            Object.entries({ ...filters, plant: kpiPlant }).map(
+              ([key, value]) => ['kpi.' + key, value],
+            ),
+          ),
+    );
   return (
     <>
       <PageTitle
@@ -670,6 +588,7 @@ const DashboardOverview = memo(function DashboardOverview({
   const [mode, setMode] = useState<'quantity' | 'orders'>('quantity');
   const [scenario, setScenario] = useState<'Base' | 'High' | 'Low'>('Base');
   const [period, setPeriod] = useState<'all' | 'today' | 'tomorrow'>('all');
+  const assemblyRows = useMemo(() => assemblyReadiness(d), [d]);
   const m = useMemo(() => kpis(d), [d]);
   const flows = useMemo(() => pipeline(d), [d]);
   const risks = useMemo(() => exceptions(d).filter((e) => e.active), [d]);
@@ -1253,8 +1172,8 @@ const DashboardOverview = memo(function DashboardOverview({
                 </tr>
               </thead>
               <tbody>
-                {d.assemblies.slice(0, 6).map((a) => {
-                  const r = readiness(d, a);
+                {assemblyRows.slice(0, 6).map((r) => {
+                  const a = r.order;
                   return (
                     <tr key={a.id}>
                       <td>
@@ -1266,7 +1185,7 @@ const DashboardOverview = memo(function DashboardOverview({
                         </Link>
                       </td>
                       <td>{dateLabel(a.needBy, 'dd MMM')}</td>
-                      <td>{r.quantity}</td>
+                      <td>{a.quantity}</td>
                       <td>{r.current}</td>
                       <td>{r.projected}</td>
                       <td>{r.blocked}</td>
@@ -1279,7 +1198,7 @@ const DashboardOverview = memo(function DashboardOverview({
               </tbody>
             </table>
           </div>
-          {!d.assemblies.length && (
+          {!assemblyRows.length && (
             <Empty title="No assembly orders in this view" />
           )}
         </Panel>

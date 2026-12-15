@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
@@ -15,12 +16,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { sum } from '@/lib/calculations';
+import { batchLink, rawMaterialProduction, sum } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
-import type { RawMaterialBatch } from '@/lib/model';
-import { useTower } from '@/lib/store';
+import type { Data, RawMaterialBatch } from '@/lib/model';
+import { canRead } from '@/lib/navigation';
 import { chartAxisTick, ChartTooltip } from './charts';
 import {
+  act,
   dateLabel,
   Details,
   Empty,
@@ -28,6 +30,7 @@ import {
   field,
   Form,
   number,
+  option,
   options,
   PageTitle,
   Panel,
@@ -37,9 +40,105 @@ import {
   Table,
   useEditor,
 } from './common';
-import { RecordDialog, RecordLink, type WorkspaceProps } from './record-tools';
+import {
+  History,
+  nextCode,
+  RecordDialog,
+  RecordLink,
+  type WorkspaceProps,
+} from './record-tools';
 
 const qcStatuses = ['Passed', 'Pending', 'Failed'] as const;
+
+const rawQuantity = (key: string, label: string) => ({
+  ...field(key, label, 'number'),
+  step: 0.001,
+});
+
+function RawMaterialForm({
+  data,
+  batchId,
+  close,
+}: {
+  data: Data;
+  batchId?: string;
+  close: () => void;
+}) {
+  const { batch, order, line } = batchLink(data, batchId ?? '');
+  const suppliers = data.vendors.filter(
+    (vendor) =>
+      ['Active', 'Approved'].includes(vendor.status) &&
+      (!order || order.vendorId === vendor.id),
+  );
+  const [vendorId, setVendor] = useState(suppliers[0]?.id ?? '');
+  const vendor = suppliers.find((item) => item.id === vendorId);
+  const components = data.components.filter(
+    (item) =>
+      item.active &&
+      vendor?.componentIds.includes(item.id) &&
+      (!line || line.componentId === item.id),
+  );
+  const batchNo = nextCode(
+    'RM-B-',
+    (data.rawMaterials ?? []).map((lot) => ({ number: lot.batchNo })),
+    401,
+  );
+  return (
+    <Form
+      fields={[
+        field('materialCode', 'Material code'),
+        field('materialName', 'Material name'),
+        field('category', 'Category'),
+        selectField('vendorId', 'Vendor factory', entities(suppliers)),
+        selectField('componentId', 'Target component', entities(components)),
+        selectField(
+          'unit',
+          'Unit',
+          options(['kg', 'tonnes', 'metres', 'litres']),
+        ),
+        rawQuantity('required', 'Required quantity'),
+        rawQuantity('procured', 'Received quantity'),
+      ]}
+      initial={{
+        vendorId,
+        componentId: line?.componentId ?? components[0]?.id,
+        unit: 'kg',
+      }}
+      onSelect={(key, value) => {
+        if (key === 'vendorId') setVendor(value);
+      }}
+      onClose={close}
+      label="Receive material lot"
+      onSave={(values) =>
+        act(
+          {
+            type: 'raw-material',
+            record: {
+              id: uid(),
+              batchNo,
+              materialCode: values.materialCode,
+              materialName: values.materialName,
+              category: values.category,
+              vendorId: values.vendorId,
+              componentId: values.componentId,
+              productionBatchId: batch?.id,
+              unit: values.unit as RawMaterialBatch['unit'],
+              required: Number(values.required),
+              procured: Number(values.procured),
+              available: 0,
+              reserved: 0,
+              consumed: 0,
+              rejected: 0,
+              qualityStatus: 'Pending',
+              receivedDate: data.day,
+            },
+          },
+          'Raw material lot received',
+        )
+      }
+    />
+  );
+}
 
 export function RawMaterials({
   data: d,
@@ -50,13 +149,30 @@ export function RawMaterials({
 }: WorkspaceProps) {
   const editor = useEditor();
   const [vendor, setVendor] = useState(query.get('vendor') ?? '');
-  const [qc, setQc] = useState('');
+  const [qc, setQc] = useState(query.get('qc') ?? '');
+  const productionFilter = query.get('production');
 
   const list = useMemo(() => d.rawMaterials ?? [], [d.rawMaterials]);
   const rows = list.filter(
-    (r) => (!vendor || r.vendorId === vendor) && (!qc || r.qualityStatus === qc),
+    (r) =>
+      (!vendor || r.vendorId === vendor) &&
+      (!qc || r.qualityStatus === qc) &&
+      (!productionFilter ||
+        rawMaterialProduction(d, r)?.batch.id === productionFilter),
   );
   const selected = list.find((r) => r.id === query.get('record'));
+
+  const production = selected ? rawMaterialProduction(d, selected) : undefined;
+  const matchingBatches = selected
+    ? d.batches.filter((batch) => {
+        const { order, line } = batchLink(d, batch.id);
+        return (
+          order?.vendorId === selected.vendorId &&
+          line?.componentId === selected.componentId &&
+          !['Cancelled', 'Closed'].includes(order.status)
+        );
+      })
+    : [];
 
   const vendorName = (id: string) =>
     d.vendors.find((v) => v.id === id)?.name ?? '—';
@@ -65,7 +181,8 @@ export function RawMaterials({
 
   const stockChart = rows.slice(0, 7).map((r) => ({
     name: r.materialCode,
-    Available: r.available,
+    Available: r.qualityStatus === 'Passed' ? r.available : 0,
+    Held: r.qualityStatus !== 'Passed' ? r.available : 0,
     Reserved: r.reserved,
     Consumed: r.consumed,
     Rejected: r.rejected,
@@ -89,97 +206,26 @@ export function RawMaterials({
     },
   ];
 
-  const addBatch = (vals: Record<string, string>) => {
-    const procured = Math.max(1, Number(vals.procured) || 100);
-    const required = Math.max(1, Number(vals.required) || procured);
-    const item: RawMaterialBatch = {
-      id: uid(),
-      batchNo: `RM-B-${401 + list.length}`,
-      materialCode: vals.materialCode.trim() || `RM-MAT-${10 + list.length}`,
-      materialName: vals.materialName.trim() || 'Industrial Raw Material',
-      category: vals.category.trim() || 'Metals & Alloys',
-      vendorId: vals.vendorId,
-      componentId: vals.componentId,
-      productionBatchId: d.batches[0]?.id,
-      unit: (vals.unit as RawMaterialBatch['unit']) || 'kg',
-      required,
-      procured,
-      available: procured,
-      reserved: 0,
-      consumed: 0,
-      rejected: 0,
-      qualityStatus: 'Pending',
-      receivedDate: d.day,
-    };
-    useTower.setState((state) => ({
-      data: {
-        ...state.data,
-        rawMaterials: [item, ...(state.data.rawMaterials ?? [])],
-      },
-    }));
-  };
-
-  const updateBatch = (id: string, patch: Partial<RawMaterialBatch>) => {
-    useTower.setState((state) => ({
-      data: {
-        ...state.data,
-        rawMaterials: (state.data.rawMaterials ?? []).map((item) =>
-          item.id === id ? { ...item, ...patch } : item,
-        ),
-      },
-    }));
-  };
-
   return (
     <>
       <PageTitle
         title="Raw Material Management"
         description="Track vendor raw material procurement, batch quality inspection, consumption, and component traceability."
       >
-        {(canAct(s, 'batch') || canAct(s, 'order')) && (
+        {canAct(s, 'raw-material') && (
           <button
             className="button primary"
             onClick={() =>
-              editor.show('Add raw material batch', (end) => (
-                <Form
-                  fields={[
-                    field('materialCode', 'Material code', 'text'),
-                    field('materialName', 'Material name', 'text'),
-                    field('category', 'Category', 'text'),
-                    selectField('vendorId', 'Vendor factory', entities(d.vendors)),
-                    selectField(
-                      'componentId',
-                      'Target component',
-                      entities(d.components),
-                    ),
-                    selectField(
-                      'unit',
-                      'Unit',
-                      options(['kg', 'tonnes', 'metres', 'litres']),
-                    ),
-                    field('required', 'Required quantity', 'number'),
-                    field('procured', 'Procured / received qty', 'number'),
-                  ]}
-                  initial={{
-                    materialCode: `RM-MAT-${12 + list.length}`,
-                    materialName: '',
-                    category: 'Ferrous Metals',
-                    vendorId: d.vendors[0]?.id ?? '',
-                    componentId: d.components[0]?.id ?? '',
-                    unit: 'kg',
-                    required: '1000',
-                    procured: '1000',
-                  }}
-                  onClose={end}
-                  onSave={(f) => {
-                    addBatch(f);
-                    return true;
-                  }}
+              editor.show('Receive raw material', (end) => (
+                <RawMaterialForm
+                  data={d}
+                  batchId={productionFilter ?? undefined}
+                  close={end}
                 />
               ))
             }
           >
-            <Plus size={16} /> Add material batch
+            <Plus size={16} /> Add material lot
           </button>
         )}
       </PageTitle>
@@ -212,7 +258,7 @@ export function RawMaterials({
       <div className="chart-grid-2">
         <Panel
           title="Raw material stock health"
-          description="Available, reserved, consumed, and rejected quantities by batch"
+          description="Available, QC-held, reserved, consumed, and rejected quantities by batch"
         >
           <div className="chart-body">
             {stockChart.length ? (
@@ -240,6 +286,7 @@ export function RawMaterials({
                   <Tooltip content={<ChartTooltip />} />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
                   <Bar dataKey="Available" stackId="rm" fill="#28926e" />
+                  <Bar dataKey="Held" stackId="rm" fill="#8552d1" />
                   <Bar dataKey="Reserved" stackId="rm" fill="#e99a4d" />
                   <Bar dataKey="Consumed" stackId="rm" fill="#2b61e6" />
                   <Bar
@@ -330,7 +377,8 @@ export function RawMaterials({
           },
           {
             title: 'Available',
-            value: (r) => `${number(r.available)} ${r.unit}`,
+            value: (r) =>
+              `${number(r.qualityStatus === 'Passed' ? r.available : 0)} ${r.unit}`,
           },
           {
             title: 'Consumed',
@@ -353,7 +401,7 @@ export function RawMaterials({
         ]}
       />
 
-      {selected && (
+      {selected && !editor.dialog && (
         <RecordDialog
           title={`${selected.batchNo} · ${selected.materialName}`}
           description={`${selected.materialCode} · ${selected.category}`}
@@ -361,27 +409,40 @@ export function RawMaterials({
         >
           <Details
             items={[
-              ['Vendor factory', vendorName(selected.vendorId)],
+              [
+                'Vendor factory',
+                canRead(s.role, 'vendors') ? (
+                  <RecordLink page="vendors" id={selected.vendorId}>
+                    {vendorName(selected.vendorId)}
+                  </RecordLink>
+                ) : (
+                  vendorName(selected.vendorId)
+                ),
+              ],
               ['Target component', compName(selected.componentId)],
               [
                 'Linked prod. batch',
-                selected.productionBatchId ? (
-                  <RecordLink
-                    key="pb"
-                    page="production"
-                    id={selected.productionBatchId}
-                  >
-                    {d.batches.find((b) => b.id === selected.productionBatchId)
-                      ?.number ?? selected.productionBatchId}
-                  </RecordLink>
+                production ? (
+                  canRead(s.role, 'production') ? (
+                    <RecordLink page="production" id={production.batch.id}>
+                      {production.batch.number}
+                    </RecordLink>
+                  ) : (
+                    production.batch.number
+                  )
                 ) : (
-                  '—'
+                  'Unassigned'
                 ),
               ],
               ['Received on', dateLabel(selected.receivedDate)],
               ['Required qty', `${number(selected.required)} ${selected.unit}`],
               ['Procured qty', `${number(selected.procured)} ${selected.unit}`],
-              ['Available qty', `${number(selected.available)} ${selected.unit}`],
+              [
+                selected.qualityStatus === 'Passed'
+                  ? 'Available qty'
+                  : 'QC-held qty',
+                `${number(selected.available)} ${selected.unit}`,
+              ],
               ['Reserved qty', `${number(selected.reserved)} ${selected.unit}`],
               ['Consumed qty', `${number(selected.consumed)} ${selected.unit}`],
               ['Rejected qty', `${number(selected.rejected)} ${selected.unit}`],
@@ -391,40 +452,113 @@ export function RawMaterials({
               ],
             ]}
           />
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
-            <button
-              type="button"
-              className="button primary"
-              onClick={() =>
-                updateBatch(selected.id, { qualityStatus: 'Passed' })
-              }
-            >
-              Approve QC
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() =>
-                updateBatch(selected.id, { qualityStatus: 'Failed' })
-              }
-            >
-              Flag QC Fail
-            </button>
-            {selected.available >= 50 && (
-              <button
-                type="button"
+          <div className="record-actions">
+            {canAct(s, 'raw-material-link') &&
+              matchingBatches.length > 0 &&
+              (!production || !selected.consumed) && (
+                <button
+                  className="button"
+                  onClick={() =>
+                    editor.show('Link production batch', (end) => (
+                      <Form
+                        fields={[
+                          selectField(
+                            'batchId',
+                            'Production batch',
+                            matchingBatches.map((batch) =>
+                              option(batch.id, batch.number),
+                            ),
+                          ),
+                        ]}
+                        initial={{ batchId: production?.batch.id }}
+                        onClose={end}
+                        onSave={(values) =>
+                          act({
+                            type: 'raw-material-link',
+                            id: selected.id,
+                            batchId: values.batchId,
+                          })
+                        }
+                      />
+                    ))
+                  }
+                >
+                  Link Production Batch
+                </button>
+              )}
+            {canAct(s, 'raw-material-quality') &&
+              selected.qualityStatus !== 'Passed' && (
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() =>
+                    act({
+                      type: 'raw-material-quality',
+                      id: selected.id,
+                      status: 'Passed',
+                    })
+                  }
+                >
+                  Approve QC
+                </button>
+              )}
+            {canAct(s, 'raw-material-quality') &&
+              selected.qualityStatus !== 'Failed' && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() =>
+                    act({
+                      type: 'raw-material-quality',
+                      id: selected.id,
+                      status: 'Failed',
+                    })
+                  }
+                >
+                  Flag QC Fail
+                </button>
+              )}
+            {canAct(s, 'raw-material-consume') &&
+              production &&
+              selected.qualityStatus === 'Passed' &&
+              selected.available > 0 && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() =>
+                    editor.show('Record material consumption', (end) => (
+                      <Form
+                        fields={[
+                          rawQuantity(
+                            'quantity',
+                            `Quantity consumed (${selected.unit})`,
+                          ),
+                        ]}
+                        onClose={end}
+                        onSave={(values) =>
+                          act({
+                            type: 'raw-material-consume',
+                            id: selected.id,
+                            quantity: Number(values.quantity),
+                          })
+                        }
+                      />
+                    ))
+                  }
+                >
+                  Record Consumption
+                </button>
+              )}
+            {production && canRead(s.role, 'quality') && (
+              <Link
                 className="button"
-                onClick={() =>
-                  updateBatch(selected.id, {
-                    available: selected.available - 50,
-                    consumed: selected.consumed + 50,
-                  })
-                }
+                href={`/quality/?batch=${production.batch.id}`}
               >
-                Consume 50 {selected.unit}
-              </button>
+                Finished Component QC
+              </Link>
             )}
           </div>
+          <History data={d} entity="raw-materials" id={selected.id} />
         </RecordDialog>
       )}
       {editor.dialog}

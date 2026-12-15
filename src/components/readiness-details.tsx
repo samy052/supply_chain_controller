@@ -21,7 +21,8 @@ import {
   Select,
   Status,
 } from './common';
-import { RecordLink } from './record-tools';
+import { receiptLines } from '@/lib/calculations';
+import { RecordLink, RelatedRecords } from './record-tools';
 import { Dialog } from './ui/dialog';
 import styles from './assembly-readiness.module.css';
 
@@ -696,6 +697,41 @@ export function ReadinessDetails({
           </div>
         ))}
       </div>
+      <RelatedRecords
+        session={session}
+        records={[
+          ...(data.customerOrders ?? [])
+            .filter((demand) => demand.id === order.demandOrderId)
+            .map((demand) => ({
+              page: 'customer-orders',
+              id: demand.id,
+              label: demand.number,
+            })),
+          ...data.boms
+            .filter((bom) => bom.id === order.bomId)
+            .map((bom) => ({
+              page: 'bom',
+              id: bom.id,
+              label: 'BOM revision ' + bom.revision,
+            })),
+          ...receiptLines(data)
+            .filter(
+              (row) =>
+                row.usable > 0 &&
+                row.shipment.plantId === order.plantId &&
+                result.components.some(
+                  (item) =>
+                    item.mandatory &&
+                    item.componentId === row.line?.componentId,
+                ),
+            )
+            .map((row) => ({
+              page: 'goods-receipts',
+              id: row.receipt.id,
+              label: row.receipt.number,
+            })),
+        ]}
+      />
       <Panel
         title="Component availability matrix"
         description="Available stock includes this order’s reservation. Vendor stages show distinct quantities. Due-by inbound is the forecast allocated to this order."
