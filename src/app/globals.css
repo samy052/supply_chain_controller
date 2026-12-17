@@ -802,6 +802,11 @@ small {
 .dashboard-kpi-timeframe {
   margin-inline-start: auto;
 }
+.dashboard-audience {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+}
 .toolbar-filter {
   display: flex;
   align-items: center;
@@ -816,6 +821,13 @@ small {
 .toolbar-filter select {
   appearance: auto;
   max-width: 170px;
+}
+.dashboard-entity {
+  min-width: 0;
+}
+.dashboard-entity select {
+  max-width: 250px;
+  text-overflow: ellipsis;
 }
 .dashboard-date {
   display: flex;

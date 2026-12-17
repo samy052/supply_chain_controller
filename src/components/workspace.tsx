@@ -27,6 +27,7 @@ function RoutedWorkspace({
   const params = useSearchParams().toString();
   const query = useMemo(() => new URLSearchParams(params), [params]);
   const kpiKeys = [...query.keys()].filter((key) => key.startsWith('kpi.'));
+  const kpiVendor = data.vendors.find((v) => v.id === query.get('kpi.vendor'));
   const kpiView = useMemo(() => {
     if (![...query.keys()].some((key) => key.startsWith('kpi.'))) return data;
     return dashboardRecordView(data, session, query, page);
@@ -110,7 +111,11 @@ function RoutedWorkspace({
     <>
       {kpiKeys.length > 0 && (
         <div className="filter-panel">
-          <span>Showing records for the selected dashboard KPI filters.</span>
+          <span>
+            {kpiVendor
+              ? `Showing records for ${kpiVendor.name} with dashboard KPI filters applied.`
+              : 'Showing records for the selected dashboard KPI filters.'}
+          </span>
           <Link
             className="text-link"
             href={`/${page}/${clear.size ? '?' + clear : ''}`}

@@ -454,10 +454,18 @@ export function demandRequirements(d: Data, order: CustomerOrder) {
   };
 }
 
+export function clientNames(orders: CustomerOrder[] = []) {
+  const names = orders
+    .filter((order) => order.type === 'Customer Order')
+    .map((order) => order.customer);
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b));
+}
+
 export function matchesDemandFilters(
   order: CustomerOrder,
   filters: {
     type?: string;
+    customer?: string;
     status?: string;
     plant?: string;
     product?: string;
@@ -467,6 +475,7 @@ export function matchesDemandFilters(
 ) {
   return (
     (!filters.type || order.type === filters.type) &&
+    (!filters.customer || order.customer === filters.customer) &&
     (!filters.status || order.status === filters.status) &&
     (!filters.plant || order.plantId === filters.plant) &&
     (!filters.from || order.targetDate >= filters.from) &&
@@ -859,19 +868,20 @@ export function exceptions(d: Data, assemblies = assemblyReadiness(d)) {
   );
 }
 
-export function scoped(d: Data, s: Session): Data {
-  if (!isVendor(s.role) && !s.plantId && s.role !== logistics) return d;
+export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
+  const vendorRole = isVendor(s.role);
+  const vendor = vendorRole ? s.vendorId : vendorFilter;
+  if (!vendorRole && !vendor && !s.plantId && s.role !== logistics) return d;
   const assigned =
     s.role === logistics
       ? d.users.find((u) => u.id === s.userId)?.transporterIds
       : undefined;
-  const vendor = isVendor(s.role) ? s.vendorId : undefined;
   const plant = s.plantId;
   const orders = d.orders.filter(
     (o) =>
       (!vendor || o.vendorId === vendor) &&
       (!plant || o.plantId === plant) &&
-      (!vendor || o.status !== 'Draft'),
+      (!vendorRole || o.status !== 'Draft'),
   );
   const batches = d.batches.filter((b) =>
     orders.some((o) => o.id === b.orderId),

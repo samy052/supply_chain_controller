@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Truck,
+  UserRound,
   Users,
 } from 'lucide-react';
 import {
@@ -33,6 +34,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  clientNames,
   customerOrderLines,
   exceptions,
   kpis,
@@ -121,14 +123,28 @@ function dashboardLink(
 }
 
 export function Dashboard({ data, session }: { data: Data; session: Session }) {
-  const [filters, setFilters] = useState(defaults);
+  const [filterValues, setFilters] = useState(defaults);
   const [audience, setAudience] = useState<'vendors' | 'clients'>('vendors');
+  const [selectedClient, setSelectedClient] = useState('');
   const canViewClients = canRead(session.role, 'customer-orders');
   const clients = audience === 'clients' && canViewClients;
   const [advanced, setAdvanced] = useState(false);
   const [sparkFrame, setSparkFrame] = useState<SparklineTimeFrame>('7D');
   const [dateRange, setDateRange] = useState('');
-  const activeVendorId = isVendor(session.role) ? session.vendorId : undefined;
+  const workspaceVendorId = isVendor(session.role) ? session.vendorId : undefined;
+  const filters = useMemo(() => {
+    const vendor =
+      !workspaceVendorId && data.vendors.some((v) => v.id === filterValues.vendor)
+        ? filterValues.vendor
+        : '';
+    const po = data.orders.find((o) => o.id === filterValues.po);
+    return {
+      ...filterValues,
+      vendor,
+      po: po && (!vendor || po.vendorId === vendor) ? po.id : '',
+    };
+  }, [data.orders, data.vendors, filterValues, workspaceVendorId]);
+  const activeVendorId = workspaceVendorId || filters.vendor;
   const isVendorView = Boolean(activeVendorId);
   const kpiPlant = session.plantId || filters.plant;
   const kpiData = useMemo(
@@ -241,8 +257,14 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
       ),
     },
   ];
+  const audienceOptions = clients
+    ? options(clientNames(data.customerOrders))
+    : entities(data.vendors).sort((a, b) => a.label.localeCompare(b.label));
   const clientFilters = {
     type: 'Customer Order',
+    customer: clients && audienceOptions.some((o) => o.value === selectedClient)
+      ? selectedClient
+      : '',
     plant: kpiPlant,
     product: filters.product,
     from: filters.from,
@@ -311,6 +333,14 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const heroCards = clients ? clientCards : vendorCards;
   const set = (key: keyof typeof defaults, value: string) =>
     setFilters((f) => ({ ...f, [key]: value }));
+  const selectVendor = (vendor: string) => {
+    const po = data.orders.find((order) => order.id === filters.po);
+    setFilters({
+      ...filters,
+      vendor,
+      po: vendor && po?.vendorId !== vendor ? '' : filters.po,
+    });
+  };
   const selectKpiPlant = useCallback((plant: string) => {
     setFilters((current) => ({ ...current, plant }));
   }, []);
@@ -389,27 +419,52 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
                 ))}
             </select>
           </div>
-          <div className="toolbar-filter">
-            <Users size={16} />
-            <select
-              aria-label="KPI audience"
-              value={clients ? 'clients' : 'vendors'}
-              onChange={(e) => {
-                setAudience(e.target.value === 'clients' ? 'clients' : 'vendors');
-                setFilters((current) => ({
-                  ...defaults,
-                  plant: current.plant,
-                  from: current.from,
-                  to: current.to,
-                  product: current.product,
-                }));
-              }}
-            >
-              <option value="vendors">Vendors</option>
-              <option value="clients" disabled={!canViewClients}>
-                Clients
-              </option>
-            </select>
+          <div className="dashboard-audience">
+            <div className="toolbar-filter">
+              <Users size={16} />
+              <select
+                aria-label="KPI audience"
+                value={clients ? 'clients' : 'vendors'}
+                onChange={(e) => {
+                  setAudience(e.target.value === 'clients' ? 'clients' : 'vendors');
+                  setSelectedClient('');
+                  setFilters((current) => ({
+                    ...defaults,
+                    plant: current.plant,
+                    from: current.from,
+                    to: current.to,
+                    product: current.product,
+                  }));
+                }}
+              >
+                <option value="vendors">Vendors</option>
+                <option value="clients" disabled={!canViewClients}>
+                  Clients
+                </option>
+              </select>
+            </div>
+            <div className="toolbar-filter dashboard-entity">
+              {clients ? <UserRound size={16} /> : <Factory size={16} />}
+              <select
+                aria-label={clients ? 'KPI client' : 'KPI vendor'}
+                value={clients ? clientFilters.customer : activeVendorId}
+                disabled={Boolean(workspaceVendorId)}
+                onChange={(e) =>
+                  clients
+                    ? setSelectedClient(e.target.value)
+                    : selectVendor(e.target.value)
+                }
+              >
+                {!workspaceVendorId && (
+                  <option value="">{clients ? 'All clients' : 'All vendors'}</option>
+                )}
+                {audienceOptions.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <button
             className="button"
@@ -418,7 +473,7 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
             onClick={() => setAdvanced((open) => !open)}
           >
             <SlidersHorizontal size={16} /> More filters
-            {Object.values(filters).some(Boolean) && (
+            {(clientFilters.customer || Object.values(filters).some(Boolean)) && (
               <span className="filter-dot" />
             )}
           </button>
@@ -466,10 +521,9 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
                   label="Purchase order"
                   value={filters.po}
                   onChange={(v) => set('po', v)}
-                  options={data.orders.map((o) => ({
-                    value: o.id,
-                    label: o.number,
-                  }))}
+                  options={data.orders
+                    .filter((o) => !activeVendorId || o.vendorId === activeVendorId)
+                    .map((o) => ({ value: o.id, label: o.number }))}
                   placeholder="All purchase orders"
                 />
                 <Select
@@ -528,6 +582,7 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
               className="button"
               onClick={() => {
                 setFilters(defaults);
+                setSelectedClient('');
                 setDateRange('');
               }}
             >

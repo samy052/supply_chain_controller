@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import {
   activeDemand,
+  clientNames,
   customerOrderLines as orderLines,
   demandRequirements,
   eligibleSuppliers,
@@ -208,6 +209,7 @@ export function OrderManagement({
 }: WorkspaceProps) {
   const editor = useEditor();
   const [orderType, setOrderType] = useState(query.get('type') ?? '');
+  const [selectedClient, setSelectedClient] = useState(query.get('customer') ?? '');
   const [status, setStatus] = useState(query.get('status') ?? '');
   const [plant, setPlant] = useState(query.get('plant') ?? '');
 
@@ -215,9 +217,12 @@ export function OrderManagement({
   const [from, setFrom] = useState(query.get('from') ?? '');
   const [to, setTo] = useState(query.get('to') ?? '');
   const orders = useMemo(() => d.customerOrders ?? [], [d.customerOrders]);
+  const clientOptions = orderType === 'Customer Order' ? clientNames(orders) : [];
+  const customer = clientOptions.includes(selectedClient) ? selectedClient : '';
   const rows = orders.filter((order) =>
     matchesDemandFilters(order, {
       type: orderType,
+      customer,
       status,
       plant,
       product,
@@ -401,10 +406,22 @@ export function OrderManagement({
         <Select
           label="Order type"
           value={orderType}
-          onChange={setOrderType}
+          onChange={(type) => {
+            setOrderType(type);
+            setSelectedClient('');
+          }}
           options={options([...orderTypes])}
           placeholder="All types"
         />
+        {orderType === 'Customer Order' && (
+          <Select
+            label="Client"
+            value={customer}
+            onChange={setSelectedClient}
+            options={options(clientOptions)}
+            placeholder="All clients"
+          />
+        )}
         <Select
           label="Status"
           value={status}

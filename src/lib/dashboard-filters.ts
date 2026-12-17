@@ -3,6 +3,7 @@ import type { Data, Session } from './model';
 
 type DashboardFilters = {
   plant: string;
+  vendor: string;
   component: string;
   product: string;
   po: string;
@@ -13,6 +14,7 @@ type DashboardFilters = {
 };
 export const dashboardFilterDefaults: DashboardFilters = {
   plant: '',
+  vendor: '',
   component: '',
   product: '',
   po: '',
@@ -26,12 +28,12 @@ export function filterDashboardData(
   filters: DashboardFilters,
   session: Session,
 ) {
+  const { plant, vendor, ...otherFilters } = filters;
   let d =
-    filters.plant && !session.plantId
-      ? scoped(data, { ...session, plantId: filters.plant })
+    vendor || (plant && !session.plantId)
+      ? scoped(data, { ...session, plantId: session.plantId || plant }, vendor)
       : data;
-  if (!Object.entries(filters).some(([key, v]) => key !== 'plant' && v))
-    return d;
+  if (!Object.values(otherFilters).some(Boolean)) return d;
   const bomIds = d.boms
     .filter((b) => !filters.product || b.productId === filters.product)
     .map((b) => b.id);

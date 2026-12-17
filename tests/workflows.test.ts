@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   activeSupplyVendors,
   allocated,
+  clientNames,
   demandRequirements,
   dispatchAvailable,
   eligibleSuppliers,
@@ -11,6 +12,7 @@ import {
   incomingShipments,
   inspectable,
   inventory,
+  matchesDemandFilters,
   pipeline,
   poStatus,
   readiness,
@@ -20,6 +22,11 @@ import {
   sum,
 } from '../src/lib/calculations';
 import { execute, refreshRisks } from '../src/lib/commands';
+import {
+  dashboardFilterDefaults,
+  dashboardRecordView,
+  filterDashboardData,
+} from '../src/lib/dashboard-filters';
 import { guided, runGuided } from '../src/lib/demo';
 import {
   admin,
@@ -43,6 +50,73 @@ const walk = (steps: number) => {
   for (let i = 0; i < steps; i++) d = runGuided(d).data;
   return d;
 };
+
+test('client options exclude internal demand and filter all orders for one client', () => {
+  const [first, internal, other] = seed(day).customerOrders!;
+  const repeat = { ...first, id: 'repeat', status: 'Dispatched' as const };
+  const orders = [other, internal, first, repeat];
+  assert.deepEqual(clientNames(orders), [first.customer, other.customer]);
+
+  const filters = { type: 'Customer Order', customer: first.customer };
+  assert.deepEqual(
+    orders.filter((order) => matchesDemandFilters(order, filters)),
+    [first, repeat],
+  );
+  assert.deepEqual(
+    orders.filter((order) =>
+      matchesDemandFilters(order, { ...filters, status: 'Dispatched' }),
+    ),
+    [repeat],
+  );
+  assert.deepEqual(
+    orders.filter((order) =>
+      matchesDemandFilters(order, { ...filters, customer: '' }),
+    ),
+    [other, first, repeat],
+  );
+});
+
+test('vendor KPIs and linked records share the same supplier and plant filters', () => {
+  const data = seed(day);
+  const vendor = 'v0';
+  const view = filterDashboardData(
+    data,
+    { ...dashboardFilterDefaults, vendor },
+    demoAdmin,
+  );
+  const orders = data.orders.filter((o) => o.vendorId === vendor);
+  assert.deepEqual(view.orders, orders);
+  assert.deepEqual(
+    view.batches,
+    data.batches.filter((b) => orders.some((o) => o.id === b.orderId)),
+  );
+  assert.deepEqual(view.shipments, data.shipments.filter((s) => s.vendorId === vendor));
+  assert.deepEqual(view.stock, []);
+  assert.deepEqual(view.assemblies, []);
+
+  const plant = orders[0].plantId;
+  const query = new URLSearchParams({ 'kpi.vendor': vendor, 'kpi.plant': plant });
+  const linked = dashboardRecordView(data, demoAdmin, query, 'purchase-orders');
+  assert.deepEqual(linked.orders, orders.filter((o) => o.plantId === plant));
+  assert.equal(filterDashboardData(data, dashboardFilterDefaults, demoAdmin), data);
+});
+
+test('a dashboard vendor filter preserves user permissions and assigned vendor', () => {
+  const data = seed(day);
+  const draft = data.orders.find((o) => o.status === 'Draft')!;
+  const filters = { ...dashboardFilterDefaults, vendor: draft.vendorId };
+  assert.ok(filterDashboardData(data, filters, demoAdmin).orders.includes(draft));
+  const session = {
+    userId: 'u2',
+    role: vendorCoordinator,
+    vendorId: draft.vendorId,
+  };
+  const visible = scoped(data, session);
+  const view = filterDashboardData(visible, { ...filters, vendor: 'v0' }, session);
+  assert.deepEqual(view.orders, visible.orders);
+  assert.ok(!view.orders.includes(draft));
+});
+
 test('demand creates one traceable draft for the shortage due by the target date', () => {
   const data = walk(1);
   const demand = data.customerOrders!.find(
