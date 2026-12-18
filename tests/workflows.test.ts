@@ -15,6 +15,7 @@ import {
   matchesDemandFilters,
   pipeline,
   poStatus,
+  rawMaterialShortage,
   readiness,
   receiptLines,
   receiptShort,
@@ -188,6 +189,22 @@ test('demand creates one traceable draft for the shortage due by the target date
   assert.deepEqual(
     [delayed.incoming, delayed.shortage, delayed.toSource],
     [0, 100, 90],
+  );
+});
+
+test('raw material shortages measure missing receipts independently of QC and consumption', () => {
+  const lots = seed(day).rawMaterials!;
+  const shortages = lots.filter((lot) => rawMaterialShortage(lot) > 0);
+  assert.deepEqual(
+    shortages.map((lot) => [lot.batchNo, rawMaterialShortage(lot), lot.unit]),
+    [['RM-B-402', 600, 'kg'], ['RM-B-404', 180, 'kg']],
+  );
+  const lot = lots[0];
+  assert.equal(rawMaterialShortage({ ...lot, qualityStatus: 'Failed' }), 0);
+  assert.equal(rawMaterialShortage({ ...lot, procured: lot.required }), 0);
+  assert.equal(
+    rawMaterialShortage({ ...lot, required: 1.2, procured: 1.199 }),
+    0.001,
   );
 });
 

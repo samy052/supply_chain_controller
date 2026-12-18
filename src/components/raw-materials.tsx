@@ -1,8 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  Plus,
+  TriangleAlert,
+} from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -16,13 +23,19 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { batchLink, rawMaterialProduction, sum } from '@/lib/calculations';
+import {
+  batchLink,
+  rawMaterialProduction,
+  rawMaterialShortage,
+  sum,
+} from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import type { Data, RawMaterialBatch } from '@/lib/model';
 import { canRead } from '@/lib/navigation';
 import { chartAxisTick, ChartTooltip } from './charts';
 import {
   act,
+  type Column,
   dateLabel,
   Details,
   Empty,
@@ -49,6 +62,21 @@ import {
 } from './record-tools';
 
 const qcStatuses = ['Passed', 'Pending', 'Failed'] as const;
+
+const shortageColumn = {
+  title: 'Shortage',
+  value: (lot) => `${number(rawMaterialShortage(lot))} ${lot.unit}`,
+  render: (lot) => {
+    const shortage = rawMaterialShortage(lot);
+    return shortage > 0 ? (
+      <span className="status amber">
+        {number(shortage)} {lot.unit} short
+      </span>
+    ) : (
+      <span className="status green">Covered</span>
+    );
+  },
+} satisfies Column<RawMaterialBatch>;
 
 const rawQuantity = (key: string, label: string) => ({
   ...field(key, label, 'number'),
@@ -140,6 +168,105 @@ function RawMaterialForm({
   );
 }
 
+function MaterialShortages({
+  lots,
+  vendorName,
+  open,
+  suspended,
+}: {
+  lots: RawMaterialBatch[];
+  vendorName: (id: string) => string;
+  open: WorkspaceProps['open'];
+  suspended: boolean;
+}) {
+  const [index, setIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const count = lots.length;
+  const lot = lots[index];
+  const next = index + 1 < count ? index + 1 : 0;
+
+  useEffect(() => {
+    if (count < 2 || paused || suspended) return;
+    const timer = window.setTimeout(() => setIndex(next), 3000);
+    return () => window.clearTimeout(timer);
+  }, [count, next, paused, suspended]);
+
+  return (
+    <Panel
+      className="material-shortages"
+      title="Raw material shortages"
+      tools={
+        count > 1 && (
+          <div className="shortage-controls">
+            <span>
+              {index + 1} of {count}
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Previous shortage"
+              onClick={() => setIndex((index + count - 1) % count)}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={paused ? 'Resume rotation' : 'Pause rotation'}
+              onClick={() => setPaused((value) => !value)}
+            >
+              {paused ? <Play size={15} /> : <Pause size={15} />}
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Next shortage"
+              onClick={() => setIndex(next)}
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )
+      }
+    >
+      {lot ? (
+        <div className="shortage-batch" aria-live={paused ? 'polite' : 'off'}>
+          <div className="shortage-material">
+            <h3>{lot.materialName}</h3>
+            <button
+              type="button"
+              className="text-link"
+              onClick={() => open(lot.id)}
+            >
+              {lot.batchNo}
+            </button>
+            <span>{vendorName(lot.vendorId)}</span>
+          </div>
+          <div className="shortage-coverage">
+            <div>
+              <span>
+                Received <b>{number(lot.procured)} {lot.unit}</b>
+              </span>
+              <span>
+                Required <b>{number(lot.required)} {lot.unit}</b>
+              </span>
+            </div>
+            <div className="shortage-bar" aria-hidden="true">
+              <i style={{ width: `${(lot.procured / lot.required) * 100}%` }} />
+            </div>
+          </div>
+          <strong>
+            <TriangleAlert size={18} aria-hidden="true" />
+            {number(rawMaterialShortage(lot))} {lot.unit} short
+          </strong>
+        </div>
+      ) : (
+        <p className="muted padded">No raw material shortages in this view.</p>
+      )}
+    </Panel>
+  );
+}
+
 export function RawMaterials({
   data: d,
   session: s,
@@ -160,6 +287,7 @@ export function RawMaterials({
       (!productionFilter ||
         rawMaterialProduction(d, r)?.batch.id === productionFilter),
   );
+  const shortages = rows.filter((lot) => rawMaterialShortage(lot) > 0);
   const selected = list.find((r) => r.id === query.get('record'));
 
   const production = selected ? rawMaterialProduction(d, selected) : undefined;
@@ -179,6 +307,36 @@ export function RawMaterials({
   const compName = (id: string) =>
     d.components.find((c) => c.id === id)?.name ?? '—';
 
+  const showShortages = () =>
+    editor.show(
+      'Raw material shortages',
+      (end) => (
+        <Table
+          filename="raw-material-shortages"
+          rows={shortages}
+          open={(lot) => {
+            end();
+            open(lot.id);
+          }}
+          columns={[
+            { title: 'Batch no.', value: (lot) => lot.batchNo },
+            shortageColumn,
+            { title: 'Material', value: (lot) => lot.materialName },
+            { title: 'Vendor', value: (lot) => vendorName(lot.vendorId) },
+            {
+              title: 'Required',
+              value: (lot) => `${number(lot.required)} ${lot.unit}`,
+            },
+            {
+              title: 'Received',
+              value: (lot) => `${number(lot.procured)} ${lot.unit}`,
+            },
+          ]}
+        />
+      ),
+      true,
+    );
+
   const stockChart = rows.slice(0, 7).map((r) => ({
     name: r.materialCode,
     Available: r.qualityStatus === 'Passed' ? r.available : 0,
@@ -188,6 +346,7 @@ export function RawMaterials({
     Rejected: r.rejected,
   }));
 
+  const failedCount = rows.filter((r) => r.qualityStatus === 'Failed').length;
   const qcMix = [
     {
       name: 'Passed',
@@ -201,7 +360,7 @@ export function RawMaterials({
     },
     {
       name: 'Failed',
-      value: rows.filter((r) => r.qualityStatus === 'Failed').length,
+      value: failedCount,
       color: '#d75061',
     },
   ];
@@ -210,7 +369,7 @@ export function RawMaterials({
     <>
       <PageTitle
         title="Raw Material Management"
-        description="Track vendor raw material procurement, batch quality inspection, consumption, and component traceability."
+        description="Track raw material receipts, shortages, quality checks, and consumption by vendor and batch."
       >
         {canAct(s, 'raw-material') && (
           <button
@@ -230,7 +389,7 @@ export function RawMaterials({
         )}
       </PageTitle>
 
-      <div className="summary-strip">
+      <div className="summary-strip material-summary">
         <div>
           <span>Tracked batches</span>
           <strong>{number(rows.length)}</strong>
@@ -243,15 +402,20 @@ export function RawMaterials({
           <span>Consumed units</span>
           <strong>{number(sum(rows, (r) => r.consumed))}</strong>
         </div>
+        <button
+          type="button"
+          className="shortage-summary"
+          aria-haspopup="dialog"
+          disabled={!shortages.length}
+          onClick={showShortages}
+        >
+          <span>Shortages</span>
+          <strong>{number(shortages.length)}</strong>
+          {shortages.length > 0 && <ChevronRight size={16} aria-hidden="true" />}
+        </button>
         <div>
-          <span>Shortage / QC failed</span>
-          <strong>
-            {number(
-              rows.filter(
-                (r) => r.procured < r.required || r.qualityStatus === 'Failed',
-              ).length,
-            )}
-          </strong>
+          <span>QC failed</span>
+          <strong>{number(failedCount)}</strong>
         </div>
       </div>
 
@@ -345,6 +509,14 @@ export function RawMaterials({
         </Panel>
       </div>
 
+      <MaterialShortages
+        key={shortages.map((lot) => lot.id).join(',')}
+        lots={shortages}
+        vendorName={vendorName}
+        open={open}
+        suspended={Boolean(selected || editor.dialog)}
+      />
+
       <div className="filter-panel">
         <Select
           label="Vendor"
@@ -375,6 +547,7 @@ export function RawMaterials({
             title: 'Required',
             value: (r) => `${number(r.required)} ${r.unit}`,
           },
+          shortageColumn,
           {
             title: 'Available',
             value: (r) =>
@@ -388,15 +561,6 @@ export function RawMaterials({
             title: 'QC Status',
             value: (r) => r.qualityStatus,
             render: (r) => <Status value={r.qualityStatus} />,
-          },
-          {
-            title: 'Shortage',
-            value: (r) => (r.procured < r.required ? 'Shortage' : 'Covered'),
-            render: (r) => (
-              <Status
-                value={r.procured < r.required ? 'At Risk' : 'On Track'}
-              />
-            ),
           },
         ]}
       />
@@ -437,6 +601,7 @@ export function RawMaterials({
               ['Received on', dateLabel(selected.receivedDate)],
               ['Required qty', `${number(selected.required)} ${selected.unit}`],
               ['Procured qty', `${number(selected.procured)} ${selected.unit}`],
+              ['Shortage', shortageColumn.render(selected)],
               [
                 selected.qualityStatus === 'Passed'
                   ? 'Available qty'

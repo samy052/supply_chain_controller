@@ -46,6 +46,9 @@ export const batchLink = (d: Data, batchId: string) => {
     component: d.components.find((c) => c.id === line?.componentId),
   };
 };
+export const rawMaterialShortage = (lot: RawMaterialBatch) =>
+  Math.max(0, Math.round(lot.required * 1000) - Math.round(lot.procured * 1000)) /
+  1000;
 export const rawMaterialProduction = (d: Data, lot: RawMaterialBatch) => {
   if (!lot.productionBatchId) return undefined;
   const { batch, order, line } = batchLink(d, lot.productionBatchId);
