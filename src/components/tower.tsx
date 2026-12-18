@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -10,7 +10,11 @@ import {
   ChevronDown,
   ChevronRight,
   Command,
+  Eye,
+  EyeOff,
+  Factory,
   Layers3,
+  LockKeyhole,
   LogOut,
   Menu,
   Moon,
@@ -20,6 +24,9 @@ import {
   Search,
   Shield,
   Sun,
+  Truck,
+  UserRound,
+  Warehouse,
 } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import { notificationsFor, refreshRisks } from '@/lib/commands';
@@ -61,108 +68,108 @@ const initials = (name: string) =>
     .slice(0, 2)
     .map((x) => x[0])
     .join('');
-function Login({ data }: { data: Data }) {
+function Login() {
   const router = useRouter();
   const [role, setRole] = useState<Role>(admin);
-  const [user, setUser] = useState('');
-  const [vendor, setVendor] = useState('');
-  const users = data.users.filter((u) => u.role === role && u.active);
-  const candidates = data.vendors.filter(
-    (v) =>
-      ['Active', 'Approved'].includes(v.status) &&
-      users
-        .find((u) => u.id === (user || users[0]?.id))
-        ?.vendorIds.includes(v.id),
-  );
-  const enter = (r: Role, id?: string, v?: string) => {
-    try {
-      useTower.getState().signIn(r, id, v);
-      router.replace('/dashboard/');
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  };
+  const password = useRef<HTMLInputElement>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
   return (
     <main className="login">
       <div className="login-side">
         <Brand />
-        <div>
+        <div className="login-intro">
           <span className="eyebrow">Manufacturing operations</span>
           <h1>One view of your supply chain.</h1>
           <p>
             Connect supplier commitments, production, inbound logistics and
             assembly planning.
           </p>
+          <div className="login-route" aria-hidden="true">
+            <Factory />
+            <i />
+            <Truck />
+            <i />
+            <Warehouse />
+          </div>
         </div>
         <small>Apex Automotive Manufacturing · Demo workspace</small>
       </div>
       <div className="login-panel">
         <div>
           <h2>Sign in to Control Tower</h2>
-          <p className="muted">
-            Digital Supply Chain Control Tower · Demo sign-in
-          </p>
+          <p className="muted">Select your role and enter the demo password.</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              enter(role, user || users[0]?.id, vendor || undefined);
+              try {
+                useTower.getState().signIn(role, password.current?.value ?? '');
+                router.replace('/dashboard/');
+              } catch (err) {
+                setError((err as Error).message);
+                password.current?.focus();
+                password.current?.select();
+              }
             }}
           >
-            <label className="form-field">
-              Demo role
-              <select
-                value={role}
-                onChange={(e) => {
-                  setRole(e.target.value as Role);
-                  setUser('');
-                  setVendor('');
-                }}
-              >
-                {roles.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
-            </label>
-            <label className="form-field">
-              Demo user
-              <select
-                value={user || users[0]?.id || ''}
-                onChange={(e) => setUser(e.target.value)}
-              >
-                {users.map((u) => (
-                  <option value={u.id} key={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {isVendor(role) && (
-              <label className="form-field">
-                Vendor workspace
+            <div className="form-field">
+              <label htmlFor="username">Username</label>
+              <div className="login-input">
+                <UserRound size={17} aria-hidden="true" />
                 <select
-                  value={vendor || candidates[0]?.id || ''}
-                  onChange={(e) => setVendor(e.target.value)}
+                  id="username"
+                  name="username"
+                  autoComplete="username"
+                  value={role}
+                  onChange={(e) => {
+                    setRole(e.target.value as Role);
+                    setError('');
+                  }}
                 >
-                  {candidates.map((v) => (
-                    <option value={v.id} key={v.id}>
-                      {v.name}
+                  {roles.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
                     </option>
                   ))}
                 </select>
-              </label>
-            )}
+                <ChevronDown size={16} aria-hidden="true" />
+              </div>
+            </div>
+            <div className="form-field">
+              <label htmlFor="password">Password</label>
+              <div className="login-input">
+                <LockKeyhole size={17} aria-hidden="true" />
+                <input
+                  id="password"
+                  name="password"
+                  ref={password}
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  required
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  onChange={() => setError('')}
+                />
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((visible) => !visible)}
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+              {error && (
+                <small id="login-error" className="error" role="alert">
+                  {error}
+                </small>
+              )}
+            </div>
             <button className="button primary" type="submit">
               Sign in <ArrowRight size={16} />
             </button>
           </form>
-          <div className="quick-login">
-            <h3>Quick demo access</h3>
-            {[roles[0], roles[1], roles[7], roles[8]].map((r) => (
-              <button className="button" key={r} onClick={() => enter(r)}>
-                {shortRole(r)}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
     </main>
@@ -261,13 +268,7 @@ function Shell({
     .slice(0, 10);
   function changeRole(role: Role) {
     try {
-      useTower
-        .getState()
-        .signIn(
-          role,
-          undefined,
-          role === session.role ? session.vendorId : undefined,
-        );
+      useTower.getState().switchRole(role);
       setRoleOpen(false);
       if (!canRead(role, page)) router.push('/dashboard/');
       toast.success('Switched to ' + shortRole(role));
@@ -649,7 +650,7 @@ export function Tower({ page }: { page: string }) {
     <>
       <Toaster richColors closeButton position="bottom-right" theme={theme} />
       {page === 'login' || !session ? (
-        <Login data={data} />
+        <Login />
       ) : (
         <Shell page={page} data={visible} session={session}>
           {!canRead(session.role, page) ? (

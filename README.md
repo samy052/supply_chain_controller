@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). The initial workspace opens as Manufacturer Administrator for a quick product tour. Use the profile menu to sign out or visit [the demo login](http://localhost:3000/login/) directly.
+Open [localhost:3000](http://localhost:3000). Choose a demo role from **Username**, enter `123` in **Password**, and select **Sign in**. All nine roles share this demo password. The browser remembers the session until you sign out from the profile menu. You can also open the [login screen](http://localhost:3000/login/) directly.
 
 ```sh
 npm run typecheck
@@ -20,7 +20,7 @@ npm test
 npm run build
 ```
 
-The production build generates a static site in `out/`. Serve that directory at the root of a static web host. Development and production use the same local business rules. No backend, credentials, or environment variables are needed.
+The production build generates a static site in `out/`. Serve that directory at the root of a static web host. The demo checks the password in the browser. Production authentication would require a backend or identity provider.
 
 ## Architecture
 
