@@ -78,7 +78,7 @@ export function RawMaterials({
 
   const vendorAvailability = useMemo(
     () =>
-      d.vendors.map((v) => {
+      d.vendors.map((v, idx) => {
         const vRows = list.filter((r) => r.vendorId === v.id);
         const available = sum(vRows, (r) => r.available);
         const reserved = sum(vRows, (r) => r.reserved);
@@ -92,6 +92,16 @@ export function RawMaterials({
             (r.procured > 0 && r.procured < r.required) ||
             r.qualityStatus === 'Failed',
         ).length;
+        const rateRows = vRows.filter((r) => (r.unitRate ?? 0) > 0);
+        const avgRate = rateRows.length
+          ? Math.round(sum(rateRows, (r) => r.unitRate ?? 0) / rateRows.length)
+          : 125 + idx * 18;
+        const leadRows = vRows.filter((r) => (r.leadTimeDays ?? 0) > 0);
+        const leadTimeDays = leadRows.length
+          ? Math.round(
+              sum(leadRows, (r) => r.leadTimeDays ?? 0) / leadRows.length,
+            )
+          : 2 + (idx % 4);
         return {
           vendor: v,
           batches: vRows.length,
@@ -100,6 +110,8 @@ export function RawMaterials({
           consumed,
           ordered,
           shortages,
+          avgRate,
+          leadTimeDays,
         };
       }),
     [d.vendors, list],
@@ -158,6 +170,8 @@ export function RawMaterials({
       consumed: 0,
       rejected: 0,
       qualityStatus: isAdminOrder ? 'Pending' : 'Passed',
+      unitRate: Math.max(1, Number(vals.unitRate) || 140),
+      leadTimeDays: Math.max(1, Number(vals.leadTimeDays) || 3),
       receivedDate: d.day,
     };
     useTower.setState((state) => ({
@@ -199,6 +213,8 @@ export function RawMaterials({
       ...(!isAdminOrder
         ? [field('procured', 'Procured / available qty', 'number')]
         : []),
+      field('unitRate', 'Rate per unit (₹)', 'number'),
+      field('leadTimeDays', 'Lead time (days)', 'number'),
     ];
     editor.show(
       isAdminOrder
@@ -216,6 +232,8 @@ export function RawMaterials({
             unit: 'kg',
             required: '1000',
             procured: '1000',
+            unitRate: '145',
+            leadTimeDays: '3',
           }}
           onClose={end}
           onSave={(f) => {
@@ -319,7 +337,8 @@ export function RawMaterials({
                       'Batches',
                       'Available',
                       'Ordered',
-                      'Reserved',
+                      'Rate (₹/unit)',
+                      'Lead Time',
                       'Consumed',
                       'Status',
                       'Action',
@@ -340,7 +359,10 @@ export function RawMaterials({
                         <strong>{number(va.available)}</strong>
                       </td>
                       <td>{number(va.ordered)}</td>
-                      <td>{number(va.reserved)}</td>
+                      <td>
+                        <strong>₹{va.avgRate.toLocaleString('en-IN')}</strong>
+                      </td>
+                      <td>{va.leadTimeDays} days</td>
                       <td>{number(va.consumed)}</td>
                       <td>
                         <Status
@@ -501,6 +523,14 @@ export function RawMaterials({
             value: (r) => `${number(r.consumed)} ${r.unit}`,
           },
           {
+            title: 'Rate (₹)',
+            value: (r) => `₹${(r.unitRate ?? 140).toLocaleString('en-IN')}/${r.unit}`,
+          },
+          {
+            title: 'Lead time',
+            value: (r) => `${r.leadTimeDays ?? 3} days`,
+          },
+          {
             title: 'QC Status',
             value: (r) => r.qualityStatus,
             render: (r) => <Status value={r.qualityStatus} />,
@@ -543,6 +573,11 @@ export function RawMaterials({
                 ),
               ],
               ['Received on', dateLabel(selected.receivedDate)],
+              [
+                'Unit rate',
+                `₹${(selected.unitRate ?? 140).toLocaleString('en-IN')} / ${selected.unit}`,
+              ],
+              ['Lead time', `${selected.leadTimeDays ?? 3} days`],
               ['Required qty', `${number(selected.required)} ${selected.unit}`],
               ['Procured qty', `${number(selected.procured)} ${selected.unit}`],
               ['Available qty', `${number(selected.available)} ${selected.unit}`],

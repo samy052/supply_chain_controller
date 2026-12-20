@@ -460,6 +460,8 @@ export interface RawMaterialBatch {
   consumed: number;
   rejected: number;
   qualityStatus: 'Passed' | 'Pending' | 'Failed';
+  unitRate?: number;
+  leadTimeDays?: number;
   receivedDate: string;
 }
 export interface Data {

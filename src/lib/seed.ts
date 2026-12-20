@@ -642,6 +642,8 @@ export function seed(day = today()): Data {
         consumed: 1350,
         rejected: 150,
         qualityStatus: 'Passed',
+        unitRate: 118,
+        leadTimeDays: 3,
         receivedDate: dateAt(day, -12),
       },
       {
@@ -661,6 +663,8 @@ export function seed(day = today()): Data {
         consumed: 1050,
         rejected: 0,
         qualityStatus: 'Passed',
+        unitRate: 265,
+        leadTimeDays: 4,
         receivedDate: dateAt(day, -9),
       },
       {
@@ -680,6 +684,8 @@ export function seed(day = today()): Data {
         consumed: 520,
         rejected: 180,
         qualityStatus: 'Pending',
+        unitRate: 790,
+        leadTimeDays: 5,
         receivedDate: dateAt(day, -4),
       },
       {
@@ -699,6 +705,8 @@ export function seed(day = today()): Data {
         consumed: 300,
         rejected: 120,
         qualityStatus: 'Failed',
+        unitRate: 340,
+        leadTimeDays: 6,
         receivedDate: dateAt(day, -6),
       },
       {
@@ -717,6 +725,8 @@ export function seed(day = today()): Data {
         consumed: 4,
         rejected: 0,
         qualityStatus: 'Passed',
+        unitRate: 92000,
+        leadTimeDays: 3,
         receivedDate: dateAt(day, -15),
       },
       {
@@ -735,6 +745,8 @@ export function seed(day = today()): Data {
         consumed: 650,
         rejected: 0,
         qualityStatus: 'Passed',
+        unitRate: 215,
+        leadTimeDays: 2,
         receivedDate: dateAt(day, -8),
       },
     ],
