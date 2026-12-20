@@ -11,8 +11,8 @@ export interface Store {
   session: Session | null;
   theme: 'light' | 'dark';
   run: (command: Command) => void;
-  signIn: (role: Role, password: string) => void;
-  switchRole: (role: Role) => void;
+  signIn: (role: Role, password: string, vendorId?: string) => void;
+  switchRole: (role: Role, vendorId?: string) => void;
   signOut: () => void;
   switchPlant: (plantId?: string) => void;
   switchVendor: (vendorId: string) => void;
@@ -22,15 +22,28 @@ export interface Store {
 
 type SavedWorkspace = Pick<Store, 'data' | 'theme' | 'session'>;
 
-function sessionForRole(data: Data, role: Role, plantId?: string): Session {
+function sessionForRole(
+  data: Data,
+  role: Role,
+  plantId?: string,
+  preferredVendorId?: string,
+): Session {
   const user = data.users.find((u) => u.active && u.role === role);
   if (!user) throw new Error('No active demo user is assigned to this role.');
   const vendorId = isVendor(role)
-    ? user.vendorIds.find((id) =>
-        data.vendors.some(
-          (v) => v.id === id && ['Active', 'Approved'].includes(v.status),
-        ),
+    ? preferredVendorId &&
+      user.vendorIds.includes(preferredVendorId) &&
+      data.vendors.some(
+        (v) =>
+          v.id === preferredVendorId &&
+          ['Active', 'Approved'].includes(v.status),
       )
+      ? preferredVendorId
+      : user.vendorIds.find((id) =>
+          data.vendors.some(
+            (v) => v.id === id && ['Active', 'Approved'].includes(v.status),
+          ),
+        )
     : undefined;
   const session = { role, userId: user.id, vendorId, plantId };
   if (!validSession(data, session))
@@ -53,15 +66,17 @@ export const useTower = create<Store>()(
           session: validSession(next, session) ? session : null,
         });
       },
-      signIn: (role, password) => {
+      signIn: (role, password, vendorId) => {
         if (password !== '123') throw new Error('Incorrect password. Try again.');
-        set({ session: sessionForRole(get().data, role) });
+        set({ session: sessionForRole(get().data, role, undefined, vendorId) });
       },
-      switchRole: (role) => {
+      switchRole: (role, vendorId) => {
         const { data, session } = get();
         if (!session) throw new Error('Sign in to continue.');
-        if (session.role !== role)
-          set({ session: sessionForRole(data, role, session.plantId) });
+        if (session.role !== role || (vendorId && session.vendorId !== vendorId))
+          set({
+            session: sessionForRole(data, role, session.plantId, vendorId),
+          });
       },
       signOut: () => set({ session: null }),
       switchPlant: (plantId) => {

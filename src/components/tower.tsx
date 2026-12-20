@@ -70,7 +70,11 @@ const initials = (name: string) =>
     .join('');
 function Login() {
   const router = useRouter();
+  const vendors = useTower((s) => s.data.vendors).filter((v) =>
+    ['Active', 'Approved'].includes(v.status),
+  );
   const [role, setRole] = useState<Role>(admin);
+  const [vendorId, setVendorId] = useState(vendors[0]?.id ?? '');
   const password = useRef<HTMLInputElement>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -103,7 +107,13 @@ function Login() {
             onSubmit={(e) => {
               e.preventDefault();
               try {
-                useTower.getState().signIn(role, password.current?.value ?? '');
+                useTower
+                  .getState()
+                  .signIn(
+                    role,
+                    password.current?.value ?? '',
+                    isVendor(role) ? vendorId || vendors[0]?.id : undefined,
+                  );
                 router.replace('/dashboard/');
               } catch (err) {
                 setError((err as Error).message);
@@ -135,6 +145,29 @@ function Login() {
                 <ChevronDown size={16} aria-hidden="true" />
               </div>
             </div>
+            {isVendor(role) && (
+              <div className="form-field">
+                <label htmlFor="vendor-account">Vendor account</label>
+                <div className="login-input">
+                  <Factory size={17} aria-hidden="true" />
+                  <select
+                    id="vendor-account"
+                    value={vendorId || vendors[0]?.id || ''}
+                    onChange={(e) => {
+                      setVendorId(e.target.value);
+                      setError('');
+                    }}
+                  >
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} ({v.city})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={16} aria-hidden="true" />
+                </div>
+              </div>
+            )}
             <div className="form-field">
               <label htmlFor="password">Password</label>
               <div className="login-input">
@@ -433,6 +466,32 @@ function Shell({
               <span>{shortRole(session.role)}</span>
               <ChevronDown size={13} />
             </button>
+            {isVendor(session.role) && (
+              <label className="plant-select" title="Switch vendor login">
+                <Factory size={15} />
+                <select
+                  aria-label="Switch vendor account"
+                  value={session.vendorId ?? ''}
+                  onChange={(e) => {
+                    useTower.getState().switchVendor(e.target.value);
+                    toast.success(
+                      'Switched to ' +
+                        (raw.vendors.find((v) => v.id === e.target.value)
+                          ?.name ?? 'vendor'),
+                    );
+                  }}
+                >
+                  {raw.vendors
+                    .filter((v) => ['Active', 'Approved'].includes(v.status))
+                    .map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                </select>
+                <ChevronDown size={13} />
+              </label>
+            )}
             <button
               className="icon-button bell-button"
               aria-label={
