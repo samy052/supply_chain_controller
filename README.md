@@ -66,6 +66,10 @@ Order Management lists BOM shortfalls using inbound shipments due by the target 
 
 Most record identifiers open a detail view. Use the search control or `Ctrl+K` / `⌘K` to find workspaces and records. List views support sorting, pagination and browser CSV downloads. Purchase order, receipt and report views provide print layouts.
 
+## Vendor dashboard
+
+Both vendor roles see their own available material, pending quote requests, open purchase orders and production progress for the selected plant. Available material counts the remaining balance of QC-passed lots separately for each unit. Open a batch to review its reserved, consumed and rejected quantities. The coordinator sees units ready for dispatch. The production user sees pending inspections.
+
 ## Request and compare vendor quotes
 
 1. As **Manufacturer Administrator**, select **Request quotes** on the dashboard or in **Order Management**. Enter the material, quantity, unit, delivery plant, days until delivery and any specifications. **Send to all vendors** invites every active or approved vendor at that time.

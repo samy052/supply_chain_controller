@@ -16,7 +16,7 @@ import {
   YAxis,
 } from 'recharts';
 import { toast } from 'sonner';
-import { sum } from '@/lib/calculations';
+import { materialBalances, sum } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import type { RawMaterialBatch } from '@/lib/model';
 import { isVendor } from '@/lib/navigation';
@@ -29,6 +29,7 @@ import {
   entities,
   field,
   Form,
+  materialAmounts,
   number,
   options,
   PageTitle,
@@ -70,6 +71,7 @@ export function RawMaterials({
       (!qc || r.qualityStatus === qc),
   );
   const selected = list.find((r) => r.id === query.get('record'));
+  const balances = materialBalances(rows);
 
   const vendorName = (id: string) =>
     d.vendors.find((v) => v.id === id)?.name ?? '—';
@@ -302,12 +304,26 @@ export function RawMaterials({
           <strong>{number(rows.length)}</strong>
         </div>
         <div>
-          <span>Available units</span>
-          <strong>{number(sum(rows, (r) => r.available))}</strong>
+          <span>{vendorView ? 'Available · QC passed' : 'Available units'}</span>
+          <strong>
+            {vendorView
+              ? materialAmounts(balances, 'available')
+              : number(sum(rows, (r) => r.available))}
+          </strong>
         </div>
+        {vendorView && (
+          <div>
+            <span>Pending or failed QC</span>
+            <strong>{materialAmounts(balances, 'held')}</strong>
+          </div>
+        )}
         <div>
           <span>Consumed units</span>
-          <strong>{number(sum(rows, (r) => r.consumed))}</strong>
+          <strong>
+            {vendorView
+              ? materialAmounts(balances, 'consumed')
+              : number(sum(rows, (r) => r.consumed))}
+          </strong>
         </div>
         <div>
           <span>Shortage / QC failed</span>

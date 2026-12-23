@@ -663,7 +663,9 @@ export function Quality({
     const { order, line } = links(q);
     return (
       (!query.get('batch') || q.batchId === query.get('batch')) &&
-      (!status || q.status === status) &&
+      (!status ||
+        q.status === status ||
+        (status === 'Pending inspections' && q.status.startsWith('Inspection'))) &&
       (!query.get('vendor') || order?.vendorId === query.get('vendor')) &&
       (!query.get('plant') || order?.plantId === query.get('plant')) &&
       (!query.get('component') || line?.componentId === query.get('component'))
@@ -882,7 +884,7 @@ export function Quality({
             label="Status"
             value={status}
             onChange={setStatus}
-            options={options(qualityStatuses)}
+            options={options(['Pending inspections', ...qualityStatuses])}
             placeholder="All statuses"
           />
         }

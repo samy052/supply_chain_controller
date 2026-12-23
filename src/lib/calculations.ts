@@ -9,6 +9,7 @@ import {
   type GoodsReceipt,
   type Notification,
   type PurchaseOrder,
+  type QuoteRequest,
   type RawMaterialBatch,
   type Session,
   type Shipment,
@@ -33,6 +34,9 @@ export const age = (from: string, to: string) =>
   );
 export const quoteRecipients = (vendors: Vendor[]) =>
   vendors.filter((v) => v.status === 'Active' || v.status === 'Approved');
+// Vendor-scoped requests only contain the current vendor's replies.
+export const quotePending = (request: QuoteRequest, day: string) =>
+  !request.quotes.length && request.required >= day;
 export const quoteDeliveryDate = (day: string, days: number) =>
   Number.isSafeInteger(days) && days >= 0 && days <= age(day, '9999-12-31')
     ? dateAt(day, days)
@@ -60,6 +64,26 @@ export const batchLink = (d: Data, batchId: string) => {
     component: d.components.find((c) => c.id === line?.componentId),
   };
 };
+export function materialBalances(lots: RawMaterialBatch[]) {
+  const totals = new Map<
+    RawMaterialBatch['unit'],
+    { available: number; held: number; consumed: number }
+  >();
+  for (const lot of lots) {
+    const row = totals.get(lot.unit) ?? { available: 0, held: 0, consumed: 0 };
+    // Lot balances already exclude reserved, consumed and rejected quantities.
+    const bucket = lot.qualityStatus === 'Passed' ? 'available' : 'held';
+    row[bucket] += Math.round(lot.available * 1000);
+    row.consumed += Math.round(lot.consumed * 1000);
+    totals.set(lot.unit, row);
+  }
+  return Array.from(totals, ([unit, row]) => ({
+    unit,
+    available: row.available / 1000,
+    held: row.held / 1000,
+    consumed: row.consumed / 1000,
+  }));
+}
 export const rawMaterialShortage = (lot: RawMaterialBatch) =>
   Math.max(0, Math.round(lot.required * 1000) - Math.round(lot.procured * 1000)) /
   1000;

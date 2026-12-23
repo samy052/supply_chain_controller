@@ -3,7 +3,12 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { ArrowRight, FileText, Plus, Send } from 'lucide-react';
-import { age, quoteDeliveryDate, quoteTotal } from '@/lib/calculations';
+import {
+  age,
+  quoteDeliveryDate,
+  quotePending,
+  quoteTotal,
+} from '@/lib/calculations';
 import { canAct } from '@/lib/commands';
 import {
   quoteUnits,
@@ -33,8 +38,6 @@ const amount = (r: QuoteRequest) => `${number(r.quantity)} ${r.unit}`;
 const days = (count: number) => `${count} day${count === 1 ? '' : 's'}`;
 const plantName = (d: Data, r: QuoteRequest) =>
   d.plants.find((p) => p.id === r.plantId)?.name ?? '—';
-const pending = (r: QuoteRequest, day: string) =>
-  !r.quotes.length && r.required >= day;
 const status = (r: QuoteRequest, day: string, vendor: boolean) => {
   if (vendor && r.quotes.length) return 'Quote sent';
   if (r.required < day) return 'Closed';
@@ -57,32 +60,20 @@ export function QuoteInbox({
   session,
 }: Pick<WorkspaceProps, 'data' | 'session'>) {
   if (!canRead(session.role, 'quote-requests')) return null;
-  const vendor = isVendor(session.role);
   const requests = data.quoteRequests ?? [];
-  if (!vendor && !requests.length) return null;
-  const waiting = requests.filter((r) => pending(r, data.day));
-  const rows = vendor
-    ? [...waiting, ...requests.filter((r) => !pending(r, data.day))]
-    : requests;
+  if (!requests.length) return null;
   return (
     <Panel
       className="quote-inbox"
-      title={vendor ? 'Quote requests' : 'Vendor quotations'}
-      description={
-        vendor
-          ? waiting.length
-            ? `${waiting.length} awaiting your quote`
-            : 'No requests awaiting your quote.'
-          : 'Review responses to your latest requests.'
-      }
+      title="Vendor quotations"
+      description="Review responses to your latest requests."
       tools={
         <Link className="text-link" href="/quote-requests/">
           View all <ArrowRight size={14} />
         </Link>
       }
     >
-      {rows.slice(0, 3).map((r) => {
-        const action = vendor && pending(r, data.day);
+      {requests.slice(0, 3).map((r) => {
         return (
           <div key={r.id} className="quote-row">
             <FileText size={18} aria-hidden="true" />
@@ -96,19 +87,10 @@ export function QuoteInbox({
               </small>
             </div>
             <span>
-              {vendor
-                ? status(r, data.day, true)
-                : `${r.quotes.length} of ${r.vendorIds.length} quotes`}
+              {r.quotes.length} of {r.vendorIds.length} quotes
             </span>
-            <Link
-              className={action ? 'button primary' : 'button'}
-              href={'/quote-requests/?record=' + r.id}
-            >
-              {action
-                ? 'Create quote'
-                : vendor
-                  ? 'View details'
-                  : 'View quotes'}
+            <Link className="button" href={'/quote-requests/?record=' + r.id}>
+              View quotes
             </Link>
           </div>
         );
@@ -410,13 +392,16 @@ export function QuoteRequests({
 }: WorkspaceProps) {
   const vendor = isVendor(session.role);
   const create = canAct(session, 'request-quotes');
-  const requests = data.quoteRequests ?? [];
+  const waitingOnly = vendor && query.get('pending') === '1';
+  const requests = (data.quoteRequests ?? []).filter(
+    (r) => !waitingOnly || quotePending(r, data.day),
+  );
   const id = query.get('record');
   const selected = requests.find((r) => r.id === id);
   return (
     <>
       <PageTitle
-        title="Quote Requests"
+        title={waitingOnly ? 'Pending Quote Requests' : 'Quote Requests'}
         description={
           vendor
             ? 'Review material requirements and send your price and delivery time.'
@@ -424,11 +409,18 @@ export function QuoteRequests({
         }
       >
         {create && <RequestQuotesButton />}
+        {waitingOnly && (
+          <Link className="button" href="/quote-requests/">
+            View all requests
+          </Link>
+        )}
       </PageTitle>
       {!requests.length ? (
         <Panel title="Requests">
           <Empty
-            title="No quote requests yet"
+            title={
+              waitingOnly ? 'No pending requests' : 'No quote requests yet'
+            }
             text={
               vendor
                 ? 'New requests will also appear on your dashboard and in notifications.'
@@ -463,7 +455,7 @@ export function QuoteRequests({
               render: (r) => (
                 <button className="text-link" onClick={() => open(r.id)}>
                   {vendor
-                    ? pending(r, data.day)
+                    ? quotePending(r, data.day)
                       ? 'Create quote'
                       : 'View details'
                     : `${r.quotes.length} of ${r.vendorIds.length} · View quotes`}
@@ -502,7 +494,7 @@ export function QuoteRequests({
             </div>
           )}
           {vendor && !selected.quotes.length ? (
-            pending(selected, data.day) ? (
+            quotePending(selected, data.day) ? (
               <QuoteForm request={selected} day={data.day} close={close} />
             ) : (
               <p className="muted">The requested delivery date has passed.</p>

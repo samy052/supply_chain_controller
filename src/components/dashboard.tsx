@@ -54,6 +54,7 @@ import {
 import { canRead, dashboardTitle, isVendor } from '@/lib/navigation';
 import { canAct } from '@/lib/commands';
 import { QuoteInbox, RequestQuotesButton } from './quote-requests';
+import { VendorDashboard } from './vendor-dashboard';
 import { dateAt } from '@/lib/seed';
 import type { Data, Session } from '@/lib/model';
 import {
@@ -124,7 +125,17 @@ function dashboardLink(
   return `/${module}/${params.size ? '?' + params.toString() : ''}`;
 }
 
-export function Dashboard({ data, session }: { data: Data; session: Session }) {
+type DashboardProps = { data: Data; session: Session };
+
+export function Dashboard(props: DashboardProps) {
+  return isVendor(props.session.role) ? (
+    <VendorDashboard {...props} />
+  ) : (
+    <OperationsDashboard {...props} />
+  );
+}
+
+function OperationsDashboard({ data, session }: DashboardProps) {
   const [filterValues, setFilters] = useState(defaults);
   const [audience, setAudience] = useState<'vendors' | 'clients'>('vendors');
   const [selectedClient, setSelectedClient] = useState('');
@@ -133,21 +144,18 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const [advanced, setAdvanced] = useState(false);
   const [sparkFrame, setSparkFrame] = useState<SparklineTimeFrame>('7D');
   const [dateRange, setDateRange] = useState('');
-  const vendorLogin = isVendor(session.role);
-  const workspaceVendorId = vendorLogin ? session.vendorId : undefined;
   const filters = useMemo(() => {
-    const vendor =
-      !workspaceVendorId && data.vendors.some((v) => v.id === filterValues.vendor)
-        ? filterValues.vendor
-        : '';
+    const vendor = data.vendors.some((v) => v.id === filterValues.vendor)
+      ? filterValues.vendor
+      : '';
     const po = data.orders.find((o) => o.id === filterValues.po);
     return {
       ...filterValues,
       vendor,
       po: po && (!vendor || po.vendorId === vendor) ? po.id : '',
     };
-  }, [data.orders, data.vendors, filterValues, workspaceVendorId]);
-  const activeVendorId = workspaceVendorId || filters.vendor;
+  }, [data.orders, data.vendors, filterValues]);
+  const activeVendorId = filters.vendor;
   const isVendorView = Boolean(activeVendorId);
   const kpiPlant = session.plantId || filters.plant;
   const kpiData = useMemo(
@@ -365,11 +373,7 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
       <PageTitle
         eyebrow="OPERATIONS OVERVIEW"
         title={dashboardTitle(session.role)}
-        description={
-          vendorLogin
-            ? 'Track your purchase orders, materials, production, and quality checks.'
-            : 'Monitor supplier commitments, inbound logistics, and assembly readiness.'
-        }
+        description="Monitor supplier commitments, inbound logistics, and assembly readiness."
       >
         {canAct(session, 'request-quotes') && <RequestQuotesButton />}
         <span className="live-pill">
@@ -457,16 +461,13 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
               <select
                 aria-label={clients ? 'KPI client' : 'KPI vendor'}
                 value={clients ? clientFilters.customer : activeVendorId}
-                disabled={Boolean(workspaceVendorId)}
                 onChange={(e) =>
                   clients
                     ? setSelectedClient(e.target.value)
                     : selectVendor(e.target.value)
                 }
               >
-                {!workspaceVendorId && (
-                  <option value="">{clients ? 'All clients' : 'All vendors'}</option>
-                )}
+                <option value="">{clients ? 'All clients' : 'All vendors'}</option>
                 {audienceOptions.map(({ value, label }) => (
                   <option key={value} value={value}>
                     {label}
@@ -656,34 +657,19 @@ const DashboardOverview = memo(function DashboardOverview({
   const m = useMemo(() => kpis(d), [d]);
   const flows = useMemo(() => pipeline(d), [d]);
   const risks = useMemo(() => exceptions(d).filter((e) => e.active), [d]);
-  const isVendorView = isVendor(session.role) && Boolean(session.vendorId);
-  const totalStock = isVendorView ? 0 : sum(d.stock, (s) => s.opening);
+  const totalStock = sum(d.stock, (s) => s.opening);
   const totalProduced = sum(d.batches, (b) => b.produced);
-  const totalReserved = isVendorView
-    ? 0
-    : sum(d.reservations, (r) => sum(r.items, (i) => i.quantity));
-  const vendorHold = sum(
-    d.inspections.filter(
-      (q) => !['Quality Passed', 'Released'].includes(q.status),
-    ),
-    (q) => Math.max(0, q.inspected - q.accepted),
+  const totalReserved = sum(d.reservations, (r) =>
+    sum(r.items, (i) => i.quantity),
   );
   const totalPipelineUnits = sum(flows, (f) => f[mode]);
-  const inventoryMix = isVendorView
-    ? [
-        { name: 'WIP Production', value: m.production, color: '#16a34a' },
-        { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
-        { name: 'QC Pending / Hold', value: vendorHold, color: '#eab308' },
-      ]
-    : [
-        { name: 'On-Hand Stock', value: totalStock, color: '#2b61e6' },
-        { name: 'WIP Production', value: m.production, color: '#16a34a' },
-        { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
-        { name: 'Reserved', value: totalReserved, color: '#eab308' },
-      ];
-  const inventoryTotal = isVendorView
-    ? m.production + m.ready
-    : sum(inventoryMix, (x) => x.value);
+  const inventoryMix = [
+    { name: 'On-Hand Stock', value: totalStock, color: '#2b61e6' },
+    { name: 'WIP Production', value: m.production, color: '#16a34a' },
+    { name: 'Finished Ready', value: m.ready, color: '#7c3aed' },
+    { name: 'Reserved', value: totalReserved, color: '#eab308' },
+  ];
+  const inventoryTotal = sum(inventoryMix, (x) => x.value);
   const inTransitCount = d.shipments.filter(
     (s) => !['Delivered', 'Cancelled'].includes(s.status),
   ).length;

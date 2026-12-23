@@ -26,11 +26,21 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { type Command } from '@/lib/commands';
+import type { materialBalances } from '@/lib/calculations';
 import { useTower } from '@/lib/store';
 import type { DocumentFile } from '@/lib/model';
 import { Dialog } from './ui/dialog';
 
 export const number = (v: number) => v.toLocaleString('en-IN');
+export function materialAmounts(
+  totals: ReturnType<typeof materialBalances>,
+  field: 'available' | 'held' | 'consumed',
+) {
+  return totals
+    .filter((row) => row[field] > 0 || totals.length === 1)
+    .map((row) => `${number(row[field])} ${row.unit}`)
+    .join(' · ') || '0';
+}
 export const dateLabel = (value?: string, pattern = 'dd MMM yyyy') =>
   value ? format(parseISO(value), pattern) : '—';
 export function useQuery() {
