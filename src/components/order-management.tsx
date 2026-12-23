@@ -23,7 +23,7 @@ import {
   sum,
 } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
-import type { CustomerOrder, CustomerOrderLine, Data } from '@/lib/model';
+import { admin, type CustomerOrder, type CustomerOrderLine, type Data } from '@/lib/model';
 import { canRead } from '@/lib/navigation';
 import { PurchaseOrderForm } from './procurement';
 import { NewLeadButton } from './leads';
@@ -278,7 +278,7 @@ export function OrderManagement({
         description="Capture customer and internal demand across multiple products, explode BOM component requirements, and track fulfillment."
       >
         {canAct(s, 'create-lead') && <NewLeadButton />}
-        {canAct(s, 'demand') && (
+        {s.role !== admin && canAct(s, 'demand') && (
           <button
             className="button primary"
             onClick={() =>
