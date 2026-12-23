@@ -108,6 +108,7 @@ export const quoteUnits = [
   'pieces',
 ] as const;
 export interface VendorQuote {
+  number: string;
   vendorId: string;
   vendorName: string;
   date: string;
@@ -115,7 +116,7 @@ export interface VendorQuote {
   delivery: string;
   terms: string;
 }
-export interface QuoteRequest {
+export interface Lead {
   id: string;
   number: string;
   material: string;
@@ -125,6 +126,10 @@ export interface QuoteRequest {
   date: string;
   required: string;
   specifications: string;
+}
+export interface QuoteRequest extends Lead {
+  leadId: string;
+  ordered?: boolean;
   vendorIds: string[];
   quotes: VendorQuote[];
 }
@@ -137,7 +142,7 @@ export interface PurchaseOrderRevision {
 }
 export interface PurchaseOrderItem {
   id: string;
-  componentId: string;
+  componentId?: string;
   demandOrderId?: string;
   quantity: number;
   required: string;
@@ -167,6 +172,18 @@ export interface PurchaseOrder {
   notes: string;
   status: POStatus;
   items: PurchaseOrderItem[];
+  quotation?: {
+    leadId: string;
+    leadNumber: string;
+    requestId: string;
+    requestNumber: string;
+    quoteNumber: string;
+    material: string;
+    unit: Lead['unit'];
+    unitRate: number;
+    terms: string;
+    delivery: string;
+  };
 }
 export const milestoneNames = [
   'Order Acknowledged',
@@ -506,6 +523,7 @@ export interface Data {
   customerOrders?: CustomerOrder[];
   rawMaterials?: RawMaterialBatch[];
   quoteRequests?: QuoteRequest[];
+  leads?: Lead[];
   orders: PurchaseOrder[];
   batches: ProductionBatch[];
   inspections: QualityInspection[];

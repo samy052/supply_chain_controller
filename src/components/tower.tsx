@@ -278,6 +278,23 @@ function Shell({
         caption: m.group,
         path: '/' + m.key + '/',
       })),
+    ...(q && canRead(session.role, 'leads')
+      ? (data.leads ?? []).map((lead) => ({
+          title: lead.number,
+          caption: 'Lead · ' + lead.material,
+          path: '/leads/?record=' + lead.id,
+        }))
+      : []),
+    ...(q && canRead(session.role, 'quote-requests')
+      ? (data.quoteRequests ?? []).map((request) => ({
+          title: request.number,
+          caption: [
+            request.material,
+            ...request.quotes.map((quote) => quote.number),
+          ].join(' · '),
+          path: '/quote-requests/?record=' + request.id,
+        }))
+      : []),
     ...(q && canRead(session.role, 'purchase-orders')
       ? data.orders.map((o) => ({
           title: o.number,
@@ -555,8 +572,9 @@ function Shell({
                     useTower.getState().run({ type: 'read', id: n.id });
                     setBellOpen(false);
                     router.push(
-                      n.entity === 'quote-requests'
-                        ? '/quote-requests/?record=' + n.entityId
+                      n.entity === 'quote-requests' ||
+                        (n.entity === 'purchase-orders' && n.role === 'Vendors')
+                        ? '/' + n.entity + '/?record=' + n.entityId
                         : '/notifications/?record=' + n.id,
                     );
                   }}

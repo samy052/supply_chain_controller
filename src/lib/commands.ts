@@ -1,6 +1,7 @@
 import {
   allocated,
   activeDemand,
+  age,
   customerOrderLines,
   demandRequirements,
   departed,
@@ -36,6 +37,7 @@ import {
   type FinishedGoodsRecord,
   type GoodsReceipt,
   type IntegrationConfig,
+  type Lead,
   type Plant,
   type Product,
   type ProductionBatch,
@@ -54,6 +56,7 @@ import {
 } from './model';
 import { canRead, canWrite, isVendor, type Permission } from './navigation';
 import { dateAt, scenarioData, seed } from './seed';
+import { nextCode, quoteNumber } from './sourcing';
 
 type Master =
   | { kind: 'vendors'; record: Vendor }
@@ -64,8 +67,16 @@ type Master =
   | { kind: 'transporters'; record: Transporter };
 export type Command =
   | ({ type: 'master' } & Master)
+  | { type: 'request-quotes'; leadId: string }
   | {
-      type: 'request-quotes';
+      type: 'issue-quote-order';
+      requestId: string;
+      vendorId: string;
+      id: string;
+    }
+  | {
+      type: 'create-lead' | 'request-quotes';
+      id?: string;
       material: string;
       quantity: number;
       unit: QuoteRequest['unit'];
@@ -165,7 +176,9 @@ const put = <T extends { id: string }>(list: T[], record: T) => {
 };
 const authorization: Record<Command['type'], Permission> = {
   master: 'master',
+  'create-lead': 'create-lead',
   'request-quotes': 'request-quotes',
+  'issue-quote-order': 'issue-quote-order',
   'submit-quote': 'submit-quote',
   order: 'order',
   demand: 'demand',
@@ -365,6 +378,10 @@ export function execute(original: Data, s: Session, c: Command): Data {
       'Clear incoming material QC holds before progressing this batch.',
     );
   const verifyOrder = (p: PurchaseOrder, previous?: PurchaseOrder) => {
+    ensure(
+      !p.quotation && !previous?.quotation,
+      'Quoted orders are fixed to the selected offer.',
+    );
     scope(p.vendorId, p.plantId);
     const vendor = d.vendors.find(
       (v) =>
@@ -417,6 +434,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
           i.required >= p.date &&
           date(i.required) &&
           (!i.committed || date(i.committed)) &&
+          !!i.componentId &&
           d.components.some((x) => x.id === i.componentId && x.active) &&
           vendor.componentIds.includes(i.componentId),
         'Each line needs an allocated active component, a positive quantity and valid dates.',
@@ -453,7 +471,9 @@ export function execute(original: Data, s: Session, c: Command): Data {
         );
         ensure(
           !planned ||
-            (line?.componentId === i.componentId && line.quantity >= planned),
+            (line &&
+              line.componentId === i.componentId &&
+              line.quantity >= planned),
           'An active production line must retain its component and batch quantity.',
         );
       }
@@ -484,36 +504,78 @@ export function execute(original: Data, s: Session, c: Command): Data {
     d.audit.unshift(entry);
   };
   switch (c.type) {
+    case 'create-lead':
     case 'request-quotes': {
-      const links = scope(undefined, c.plantId);
-      const plant = d.plants.find((p) => p.id === c.plantId && p.active);
-      ensure(plant, 'Choose an active delivery plant.');
-      ensure(c.material.trim(), 'Enter the material you need.');
+      let lead: Lead;
+      if ('leadId' in c) {
+        const existing = d.leads?.find((l) => l.id === c.leadId);
+        ensure(existing, 'Lead not found.');
+        lead = existing;
+      } else {
+        const links = scope(undefined, c.plantId);
+        const plant = d.plants.find((p) => p.id === c.plantId && p.active);
+        ensure(plant, 'Choose an active delivery plant.');
+        ensure(c.material.trim(), 'Enter the material you need.');
+        ensure(
+          quoteUnits.includes(c.unit) &&
+            materialQuantity(c.quantity) &&
+            (c.unit !== 'pieces' || integer(c.quantity)),
+          'Use a positive quantity with up to three decimals or a whole number of pieces.',
+        );
+        const required = quoteDeliveryDate(d.day, c.days);
+        ensure(required, 'Enter a valid number of whole days until delivery.');
+        const leads = (d.leads ??= []);
+        lead = {
+          id: c.id ?? uid(),
+          number: nextCode('LEAD-', leads, 1001),
+          date: d.day,
+          material: c.material.trim(),
+          quantity: c.quantity,
+          unit: c.unit,
+          plantId: plant.id,
+          required,
+          specifications: c.specifications.trim(),
+        };
+        ensure(
+          lead.id && !leads.some((l) => l.id === lead.id),
+          'Lead already exists.',
+        );
+        leads.unshift(lead);
+        event(
+          'leads',
+          lead.id,
+          'Lead created',
+          null,
+          lead,
+          lead.number + ' · ' + lead.material,
+          links,
+        );
+        if (c.type === 'create-lead') break;
+      }
+      const links = scope(undefined, lead.plantId);
+      const plant = d.plants.find((p) => p.id === lead.plantId && p.active);
       ensure(
-        quoteUnits.includes(c.unit) &&
-          materialQuantity(c.quantity) &&
-          (c.unit !== 'pieces' || integer(c.quantity)),
-        'Use a positive quantity with up to three decimals or a whole number of pieces.',
+        plant && lead.required >= d.day,
+        'The lead needs an active plant and a current delivery date.',
       );
-      const required = quoteDeliveryDate(d.day, c.days);
-      ensure(required, 'Enter a valid number of whole days until delivery.');
       const vendorIds = quoteRecipients(d.vendors).map((v) => v.id);
       ensure(vendorIds.length, 'No active or approved vendors are available.');
       const requests = (d.quoteRequests ??= []);
+      ensure(
+        !requests.some((r) => r.leadId === lead.id),
+        'Quotes already requested for this lead.',
+      );
       const request: QuoteRequest = {
+        ...lead,
+        leadId: lead.id,
         id: uid(),
-        number: 'RFQ-' + (1001 + requests.length),
+        number: nextCode('RFQ-', requests, 1001),
         date: d.day,
-        material: c.material.trim(),
-        quantity: c.quantity,
-        unit: c.unit,
-        plantId: plant.id,
-        required,
-        specifications: c.specifications.trim(),
         vendorIds,
         quotes: [],
       };
       requests.unshift(request);
+      const daysRemaining = age(request.date, request.required);
       event(
         'quote-requests',
         request.id,
@@ -531,7 +593,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
           entity: 'quote-requests',
           entityId: request.id,
           title: 'Quote requested · ' + request.material,
-          description: `${request.number} · ${c.quantity} ${c.unit} · ${plant.city} by ${required} (${c.days} ${c.days === 1 ? 'day' : 'days'})`,
+          description: `${lead.number} · ${request.number} · ${lead.quantity} ${lead.unit} · ${plant.city} by ${lead.required} (${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'})`,
           severity: 'Information',
         });
       }
@@ -545,6 +607,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
         'This request is not available to your vendor.',
       );
       const links = scope(vendor.id, request.plantId);
+      ensure(!request.ordered, 'A purchase order has already been issued.');
       ensure(
         d.day <= request.required,
         'The requested delivery date has passed.',
@@ -564,6 +627,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
         'Enter a positive rate with up to two decimals and a valid total.',
       );
       const quote = {
+        number: quoteNumber(request, request.quotes.length),
         vendorId: vendor.id,
         vendorName: vendor.name,
         date: d.day,
@@ -588,6 +652,91 @@ export function execute(original: Data, s: Session, c: Command): Data {
         entityId: request.id,
         title: 'Quote received · ' + vendor.name,
         description: `${request.number} · ${request.material} · ₹${total.toLocaleString('en-IN')} · Delivery ${delivery}`,
+        severity: 'Information',
+      });
+      break;
+    }
+    case 'issue-quote-order': {
+      const request = d.quoteRequests?.find((r) => r.id === c.requestId);
+      const lead = d.leads?.find((l) => l.id === request?.leadId);
+      ensure(request && lead, 'A linked lead and quote request are required.');
+      const quote = request.quotes.find((q) => q.vendorId === c.vendorId);
+      ensure(
+        quote && request.vendorIds.includes(c.vendorId),
+        'Select a submitted vendor quote.',
+      );
+      const links = scope(quote.vendorId, request.plantId);
+      ensure(
+        !request.ordered &&
+          !d.orders.some((p) => p.quotation?.leadId === lead.id),
+        'A purchase order has already been issued for this lead.',
+      );
+      ensure(
+        c.id && !d.orders.some((p) => p.id === c.id),
+        'Order already exists.',
+      );
+      ensure(
+        d.plants.some((p) => p.active && p.id === request.plantId) &&
+          quoteRecipients(d.vendors).some(
+            (v) =>
+              v.id === quote.vendorId && v.plantIds.includes(request.plantId),
+          ),
+        'Choose an active vendor assigned to the delivery plant.',
+      );
+      ensure(
+        date(quote.delivery) && quote.delivery >= d.day,
+        'The quoted delivery date has passed.',
+      );
+      const po: PurchaseOrder = {
+        id: c.id,
+        number: nextCode('PO-' + d.day.slice(0, 4) + '-', d.orders, 4201),
+        vendorId: quote.vendorId,
+        plantId: request.plantId,
+        date: d.day,
+        required: quote.delivery,
+        priority: 'Normal',
+        status: 'Issued',
+        revisions: [],
+        notes: request.specifications,
+        items: [
+          {
+            id: uid(),
+            quantity: request.quantity,
+            required: quote.delivery,
+            schedules: [],
+          },
+        ],
+        quotation: {
+          leadId: lead.id,
+          leadNumber: lead.number,
+          requestId: request.id,
+          requestNumber: request.number,
+          quoteNumber: quote.number,
+          material: request.material,
+          unit: request.unit,
+          unitRate: quote.unitRate,
+          terms: quote.terms,
+          delivery: quote.delivery,
+        },
+      };
+      d.orders.unshift(po);
+      request.ordered = true;
+      event(
+        'purchase-orders',
+        po.id,
+        'Purchase order issued',
+        null,
+        structuredClone(po),
+        [lead.number, quote.number, po.number].join(' → '),
+        links,
+      );
+      notify(d, {
+        ...links,
+        role: 'Vendors',
+        title: 'Purchase order issued · ' + po.number,
+        description: `${quote.number} · ${request.material} · ${request.quantity} ${request.unit} by ${po.required}`,
+        entity: 'purchase-orders',
+        entityId: po.id,
         severity: 'Information',
       });
       break;
@@ -997,7 +1146,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
       const line = p.items.find((x) => x.id === b.itemId);
       const prev = d.batches.find((x) => x.id === b.id);
       ensure(
-        line && openOrder(p),
+        line?.componentId && openOrder(p),
         'Production requires an acknowledged order and a valid line.',
       );
       ensure(

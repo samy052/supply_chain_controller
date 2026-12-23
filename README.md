@@ -52,7 +52,7 @@ Use the header role control to switch roles. In a vendor workspace, use the auth
 | --- | --- |
 | Order Management | Order Management |
 | Component Requirements | Bill of Materials, Component Master, Product Master |
-| Vendor & Purchasing | Vendor Management, Quote Requests, Purchase Orders, Vendor Acknowledgment |
+| Vendor & Purchasing | Vendor Management, Leads, Quote Requests, Purchase Orders, Vendor Acknowledgment |
 | Materials & Manufacturing | Raw Material Management, Production Tracking, Production Milestones, Quality Inspection, Finished Goods Readiness |
 | Logistics & Receiving | Dispatch Management, Shipment Tracking, Goods Receipt, Inventory Availability |
 | Assembly Planning | Assembly Readiness, Assembly Orders, Final Assembly |
@@ -70,11 +70,15 @@ Most record identifiers open a detail view. Use the search control or `Ctrl+K` /
 
 Both vendor roles see their own available material, pending quote requests, open purchase orders and production progress for the selected plant. Available material counts the remaining balance of QC-passed lots separately for each unit. Open a batch to review its reserved, consumed and rejected quantities. The coordinator sees units ready for dispatch. The production user sees pending inspections.
 
-## Request and compare vendor quotes
+## Lead → Quote → Purchase Order
 
-1. As **Manufacturer Administrator**, select **Request quotes** on the dashboard or in **Order Management**. Enter the material, quantity, unit, delivery plant, days until delivery and any specifications. **Send to all vendors** invites every active or approved vendor at that time.
-2. Open the login page in another tab of the same browser profile and sign in as **Vendor Coordinator** or **Vendor Production User**. Open the bell notification or choose **Create quote** on the **Vendor Dashboard**. Enter the INR rate per unit, delivery time and optional terms. The total uses the full requested quantity. Each vendor can send one quote per request through the requested delivery date.
-3. In the admin tab, open the reply notification or **Quote Requests** to compare totals, delivery dates and terms. Vendors see only their own offers. Delivery time starts on the quote date, and the comparison flags late offers. Sending a request leaves purchase orders unchanged.
+1. As **Manufacturer Administrator**, open **Vendor & Purchasing → Leads → New lead**. Enter the material, quantity, unit, delivery plant, days until delivery and specifications. **Save lead** creates a private requirement with a delivery date based on the day it was saved.
+2. Review the lead and select **Request quotes from all vendors**. Every active or approved vendor receives a bell notification and a dashboard card. The original delivery target stays fixed.
+3. Sign in as **Vendor Coordinator** or **Vendor Production User** in another tab. Open the notification or choose **Create quote** on the **Vendor Dashboard**. Enter the INR rate per unit, delivery time and terms. Each vendor can send one quote while the request is open and sees only its own offer.
+4. As admin, open the reply notification or select **Review quotes** on the lead. Compare totals, delivery dates and terms. Select **Create PO** on the preferred quote, review the details and confirm **Issue purchase order**. The vendor must be active or approved and assigned to the plant. The order uses the quoted delivery date, even when it is later than the target.
+5. Issuing the PO closes the request and notifies the selected vendor. The linked lead, quote and PO numbers let both parties follow the records. Each lead supports one PO. Existing quote requests gain linked leads automatically without sending fresh notifications.
+
+**New component PO** and the BOM shortage workflow still support direct component orders. Free-text material POs from vendor quotes support vendor acknowledgment and date commitments. Component production batches require an item from the component master.
 
 Tabs on the same origin share demo data and notifications while retaining their own selected accounts. The demo uses the workspace date and browser storage. Separate devices and browser profiles do not synchronize.
 

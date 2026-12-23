@@ -53,7 +53,8 @@ import {
 } from '@/lib/dashboard-filters';
 import { canRead, dashboardTitle, isVendor } from '@/lib/navigation';
 import { canAct } from '@/lib/commands';
-import { QuoteInbox, RequestQuotesButton } from './quote-requests';
+import { QuoteInbox } from './quote-requests';
+import { NewLeadButton } from './leads';
 import { VendorDashboard } from './vendor-dashboard';
 import { dateAt } from '@/lib/seed';
 import type { Data, Session } from '@/lib/model';
@@ -375,7 +376,7 @@ function OperationsDashboard({ data, session }: DashboardProps) {
         title={dashboardTitle(session.role)}
         description="Monitor supplier commitments, inbound logistics, and assembly readiness."
       >
-        {canAct(session, 'request-quotes') && <RequestQuotesButton />}
+        {canAct(session, 'create-lead') && <NewLeadButton />}
         <span className="live-pill">
           <i /> Demo workspace
         </span>
@@ -1095,7 +1096,7 @@ const DashboardOverview = memo(function DashboardOverview({
             </div>
           </div>
           <div className="exec-card-foot">
-            <span>Active lifecycle stages</span>
+            <span>{mode === 'quantity' ? 'Component units' : 'Active lifecycle stages'}</span>
             <span>{flows.length} stages</span>
           </div>
         </Panel>
@@ -1464,7 +1465,7 @@ const DashboardOverview = memo(function DashboardOverview({
               ['Quality rejection rate', m.rejection + '%'],
               ['On-time in-full', m.otif + '%'],
               ['ETA accuracy', m.accuracy + '%'],
-              ['Outstanding order quantity', number(m.outstanding)],
+              ['Outstanding component units', number(m.outstanding)],
             ].map(([label, value]) => (
               <div key={label}>
                 <span>{label}</span>

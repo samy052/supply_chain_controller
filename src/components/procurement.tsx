@@ -13,6 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import { chartAxisTick, ChartTooltip } from './charts';
+import { NewLeadButton, SourcingSteps } from './leads';
 import { canAct, ensure, uid } from '@/lib/commands';
 import {
   activeSupplyVendors,
@@ -22,6 +23,7 @@ import {
   latestCommit,
   percent,
   poStatus,
+  quoteTotal,
   receiptLines,
   scorecard,
   sum,
@@ -42,6 +44,7 @@ import {
   entities,
   field,
   Form,
+  money,
   number,
   options,
   PageTitle,
@@ -400,6 +403,12 @@ export function PurchaseOrders({
   const [plant, setPlant] = useState(query.get('plant') ?? '');
   const [component, setComponent] = useState(query.get('component') ?? '');
   const p = d.orders.find((p) => p.id === query.get('record'));
+  const sourceLead = d.leads?.find((l) => l.id === p?.quotation?.leadId);
+  const sourceRequest = d.quoteRequests?.find(
+    (r) => r.id === p?.quotation?.requestId,
+  );
+  const units = (order: PurchaseOrder, quantity: number) =>
+    number(quantity) + (order.quotation ? ' ' + order.quotation.unit : '');
   const linkedBatches = p
     ? d.batches.filter((batch) => batch.orderId === p.id)
     : [];
@@ -473,12 +482,12 @@ export function PurchaseOrders({
         description={
           acknowledgmentQueue
             ? 'Open an issued purchase order to review quantities and confirm vendor delivery commitments.'
-            : 'Issue component orders, track vendor commitments, and reconcile fulfillment.'
+            : 'Review orders, track vendor commitments and reconcile fulfillment.'
         }
       >
         {roleEdit && !acknowledgmentQueue && (
           <button
-            className="button primary"
+            className="button"
             onClick={() =>
               editor.show(
                 'Create purchase order',
@@ -487,9 +496,10 @@ export function PurchaseOrders({
               )
             }
           >
-            <Plus size={16} /> New purchase order
+            <Plus size={16} /> New component PO
           </button>
         )}
+        {!acknowledgmentQueue && canAct(s, 'create-lead') && <NewLeadButton />}
       </PageTitle>
       <div className="filter-panel">
         <Select
@@ -539,11 +549,11 @@ export function PurchaseOrders({
           .map((v) => ({
             name: v.name.split(' ')[0],
             Ordered: sum(
-              rows.filter((x) => x.vendorId === v.id),
+              rows.filter((x) => !x.quotation && x.vendorId === v.id),
               (x) => fulfillment(d, x).ordered,
             ),
             Fulfilled: sum(
-              rows.filter((x) => x.vendorId === v.id),
+              rows.filter((x) => !x.quotation && x.vendorId === v.id),
               (x) => fulfillment(d, x).received,
             ),
           }))
@@ -590,7 +600,7 @@ export function PurchaseOrders({
             </Panel>
             <Panel
               title="Order fulfillment by supplier"
-              description="Ordered vs fulfilled units across vendors"
+              description="Ordered vs fulfilled component units across vendors"
             >
               <div className="chart-body">
                 {vendorUnits.length ? (
@@ -661,7 +671,12 @@ export function PurchaseOrders({
             render: (p) => dateLabel(latestCommit(p), 'dd MMM yy'),
           },
           { title: 'Lines', value: (p) => p.items.length },
-          { title: 'Ordered', value: (p) => fulfillment(d, p).ordered },
+          {
+            title: 'Ordered',
+            value: (p) => fulfillment(d, p).ordered,
+            render: (p) => units(p, fulfillment(d, p).ordered),
+          },
+          { title: 'Quote', value: (p) => p.quotation?.quoteNumber ?? '—' },
           { title: 'Received', value: (p) => fulfillment(d, p).received },
           {
             title: 'Fulfillment',
@@ -686,25 +701,34 @@ export function PurchaseOrders({
           description={vendorName(p.vendorId) + ' · ' + plantName(p.plantId)}
           close={close}
         >
+          {sourceLead && (
+            <SourcingSteps
+              lead={sourceLead}
+              request={sourceRequest}
+              order={p}
+            />
+          )}
           <div className="record-actions">
             <Status value={poStatus(d, p)} />
             <PrintButton />
-            {roleEdit && !['Closed', 'Cancelled'].includes(p.status) && (
-              <button
-                className="button"
-                onClick={() =>
-                  editor.show(
-                    'Edit ' + p.number,
-                    (end) => (
-                      <PurchaseOrderForm data={d} initial={p} close={end} />
-                    ),
-                    true,
-                  )
-                }
-              >
-                Edit order
-              </button>
-            )}
+            {roleEdit &&
+              !p.quotation &&
+              !['Closed', 'Cancelled'].includes(p.status) && (
+                <button
+                  className="button"
+                  onClick={() =>
+                    editor.show(
+                      'Edit ' + p.number,
+                      (end) => (
+                        <PurchaseOrderForm data={d} initial={p} close={end} />
+                      ),
+                      true,
+                    )
+                  }
+                >
+                  Edit order
+                </button>
+              )}
             {roleEdit && p.status === 'Draft' && (
               <button
                 className="button primary"
@@ -799,6 +823,26 @@ export function PurchaseOrders({
                 </button>
               )}
           </div>
+          {p.quotation && (
+            <Details
+              items={[
+                ['Material', p.quotation.material],
+                ['Quantity', units(p, p.items[0].quantity)],
+                ['Quoted delivery', dateLabel(p.quotation.delivery)],
+                [
+                  'Rate / ' + p.quotation.unit,
+                  money.format(p.quotation.unitRate),
+                ],
+                [
+                  'Order total',
+                  money.format(
+                    quoteTotal(p.items[0].quantity, p.quotation.unitRate),
+                  ),
+                ],
+                ['Terms and notes', p.quotation.terms || '—'],
+              ]}
+            />
+          )}
           <Details
             items={[
               ['Order date', dateLabel(p.date)],
@@ -807,8 +851,8 @@ export function PurchaseOrders({
               ['Current commitment', dateLabel(latestCommit(p))],
               ['Production commitment', dateLabel(p.productionCommit)],
               ['Priority', p.priority],
-              ['Accepted received', number(fulfillment(d, p).received)],
-              ['Outstanding', number(fulfillment(d, p).outstanding)],
+              ['Accepted received', units(p, fulfillment(d, p).received)],
+              ['Outstanding', units(p, fulfillment(d, p).outstanding)],
               ['Notes', p.notes || '—'],
             ]}
           />
@@ -860,8 +904,8 @@ export function PurchaseOrders({
                 <thead>
                   <tr>
                     {[
-                      'Component',
-                      'Revision / UOM',
+                      p.quotation ? 'Material' : 'Component',
+                      p.quotation ? 'Unit' : 'Revision / UOM',
                       'Ordered',
                       'Required',
                       'Committed',
@@ -894,7 +938,8 @@ export function PurchaseOrders({
                     return (
                       <tr key={i.id}>
                         <td>
-                          {c?.name} <small className="muted">{c?.code}</small>
+                          {p.quotation?.material ?? c?.name}{' '}
+                          <small className="muted">{c?.code}</small>
                           {canRead(s.role, 'customer-orders') &&
                             (d.customerOrders ?? [])
                               .filter((order) => order.id === i.demandOrderId)
@@ -909,7 +954,7 @@ export function PurchaseOrders({
                               ))}
                         </td>
                         <td>
-                          {c?.revision} / {c?.unit}
+                          {p.quotation?.unit ?? c?.revision + ' / ' + c?.unit}
                         </td>
                         <td>{i.quantity}</td>
                         <td>{dateLabel(i.required, 'dd MMM')}</td>

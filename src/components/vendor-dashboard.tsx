@@ -31,6 +31,7 @@ import type {
   Session,
 } from '@/lib/model';
 import { canRead, dashboardTitle } from '@/lib/navigation';
+import { orderStage } from '@/lib/sourcing';
 import { vendorOverview } from '@/lib/vendor-overview';
 import {
   dateLabel,
@@ -164,16 +165,24 @@ function VendorQuotes({
             const daysLeft = age(data.day, r.required);
             const sent = r.quotes[0];
             const open = quotePending(r, data.day);
+            const lead = data.leads?.find((l) => l.id === r.leadId);
+            const order = data.orders.find(
+              (p) => p.quotation?.requestId === r.id,
+            );
             return (
               <article
                 key={r.id}
                 className={open ? styles.request : styles.history}
               >
                 <div className={styles.line}>
-                  <strong>{r.number}</strong>
+                  <strong>
+                    {lead && lead.number + ' · '}
+                    {r.number}
+                  </strong>
                   <Status
                     value={
-                      sent ? 'Quote sent' : open ? 'Pending quote' : 'Closed'
+                      orderStage(r, order) ??
+                      (sent ? 'Quote sent' : open ? 'Pending quote' : 'Closed')
                     }
                   />
                 </div>
@@ -203,9 +212,13 @@ function VendorQuotes({
                   </small>
                   <Link
                     className={open ? 'button primary' : 'button'}
-                    href={'/quote-requests/?record=' + r.id}
+                    href={
+                      order
+                        ? '/purchase-orders/?record=' + order.id
+                        : '/quote-requests/?record=' + r.id
+                    }
                   >
-                    {open ? 'Create quote' : 'View details'}{' '}
+                    {order ? 'View PO' : open ? 'Create quote' : 'View details'}{' '}
                     <ArrowRight size={14} />
                   </Link>
                 </div>
@@ -350,7 +363,10 @@ export function VendorDashboard({
                 <strong>{order.number}</strong>
                 <div className={styles.meta}>
                   {data.plants.find((p) => p.id === order.plantId)?.city} ·{' '}
-                  {countLabel(outstanding, 'unit')} outstanding
+                  {order.quotation
+                    ? number(outstanding) + ' ' + order.quotation.unit
+                    : countLabel(outstanding, 'unit')}{' '}
+                  outstanding
                 </div>
               </div>
               <div>

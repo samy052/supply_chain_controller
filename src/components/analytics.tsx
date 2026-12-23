@@ -131,6 +131,7 @@ function reportRows(d: Data, kind: string): ReportRow[] {
     return d.orders.flatMap((p) =>
       p.items.map((i) => {
         const f = lineFulfillment(d, p, i.id);
+        const component = d.components.find((c) => c.id === i.componentId);
         return {
           id: i.id,
           record: p.id,
@@ -142,8 +143,9 @@ function reportRows(d: Data, kind: string): ReportRow[] {
           componentId: i.componentId,
           status: poStatus(d, p),
           metrics: {
-            Component:
-              d.components.find((c) => c.id === i.componentId)?.name ?? '',
+            'Component / material':
+              p.quotation?.material ?? component?.name ?? '',
+            Unit: p.quotation?.unit ?? component?.unit ?? '',
             Ordered: f.ordered,
             Received: f.received,
             Outstanding: f.outstanding,

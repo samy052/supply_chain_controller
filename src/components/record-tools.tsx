@@ -226,18 +226,4 @@ export function TabBar({
     </div>
   );
 }
-export const nextCode = (
-  prefix: string,
-  records: { number: string }[],
-  minimum: number,
-) =>
-  prefix +
-  (Math.max(
-    minimum - 1,
-    ...records.map((x) =>
-      x.number.startsWith(prefix)
-        ? Number(x.number.slice(prefix.length)) || 0
-        : 0,
-    ),
-  ) +
-    1);
+export { nextCode } from '@/lib/sourcing';

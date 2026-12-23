@@ -61,7 +61,7 @@ export function filterDashboardData(
     )
     .map((o) => ({
       ...o,
-      items: o.items.filter((item) => matchesComponent(item.componentId)),
+      items: o.items.filter((item) => matchesComponent(item.componentId ?? '')),
     }))
     .filter((o) => o.items.length);
   const batches = d.batches.filter((b) =>

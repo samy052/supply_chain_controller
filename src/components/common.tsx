@@ -32,6 +32,10 @@ import type { DocumentFile } from '@/lib/model';
 import { Dialog } from './ui/dialog';
 
 export const number = (v: number) => v.toLocaleString('en-IN');
+export const money = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+});
 export function materialAmounts(
   totals: ReturnType<typeof materialBalances>,
   field: 'available' | 'held' | 'consumed',

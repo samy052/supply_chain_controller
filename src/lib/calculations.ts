@@ -36,7 +36,7 @@ export const quoteRecipients = (vendors: Vendor[]) =>
   vendors.filter((v) => v.status === 'Active' || v.status === 'Approved');
 // Vendor-scoped requests only contain the current vendor's replies.
 export const quotePending = (request: QuoteRequest, day: string) =>
-  !request.quotes.length && request.required >= day;
+  !request.ordered && !request.quotes.length && request.required >= day;
 export const quoteDeliveryDate = (day: string, days: number) =>
   Number.isSafeInteger(days) && days >= 0 && days <= age(day, '9999-12-31')
     ? dateAt(day, days)
@@ -939,9 +939,16 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
             : r,
         )
     : [];
+  const leads = canSeeQuotes
+    ? d.leads?.filter(
+        (lead) =>
+          (!s.plantId || lead.plantId === s.plantId) &&
+          (!vendor || quoteRequests?.some((r) => r.leadId === lead.id)),
+      )
+    : [];
   const audit = d.audit.filter(
     (a) =>
-      (a.entity !== 'quote-requests' || canSeeQuotes) &&
+      (!['leads', 'quote-requests'].includes(a.entity) || canSeeQuotes) &&
       (!vendor || a.vendorId === vendor) &&
       (!s.plantId || !a.plantId || a.plantId === s.plantId),
   );
@@ -949,7 +956,7 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
     (n) => readableNotification(s, n) && (!vendor || n.vendorId === vendor),
   );
   if (!vendorRole && !vendor && !s.plantId && s.role !== logistics)
-    return { ...d, quoteRequests, audit, notifications };
+    return { ...d, leads, quoteRequests, audit, notifications };
   const assigned =
     s.role === logistics
       ? d.users.find((u) => u.id === s.userId)?.transporterIds
@@ -989,6 +996,7 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
     : d.assemblies.filter((a) => !plant || a.plantId === plant);
   return {
     ...d,
+    leads,
     quoteRequests,
     orders,
     batches,
@@ -1158,7 +1166,8 @@ export function pipeline(d: Data) {
       const mark = (index: number, quantity: number) => {
         const accepted = Math.min(remaining, Math.max(0, quantity));
         if (accepted > 0) {
-          rows[index].quantity += accepted;
+          // Material orders count as orders, but kg, litres, etc. are not component units.
+          if (!po.quotation) rows[index].quantity += accepted;
           rows[index].orderIds.add(po.id);
           remaining -= accepted;
         }
@@ -1275,7 +1284,10 @@ export function kpis(d: Data) {
         .length,
       delivered.length,
     ),
-    outstanding: sum(active, (p) => fulfillment(d, p).outstanding),
+    outstanding: sum(
+      active.filter((p) => !p.quotation),
+      (p) => fulfillment(d, p).outstanding,
+    ),
   };
 }
 export function receiptShort(d: Data, receipt: GoodsReceipt) {

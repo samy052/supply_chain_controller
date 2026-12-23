@@ -92,7 +92,9 @@ function BatchForm({
   const [documents, setDocs] = useState(b?.documents ?? []);
   const lines = d.orders
     .filter(
-      (o) => !['Issued', 'Draft', 'Cancelled', 'Closed'].includes(o.status),
+      (o) =>
+        !o.quotation &&
+        !['Issued', 'Draft', 'Cancelled', 'Closed'].includes(o.status),
     )
     .flatMap((o) =>
       o.items.map((i) => ({

@@ -11,6 +11,7 @@ import {
   FileChartColumn,
   FileClock,
   FileText,
+  Inbox,
   Gauge,
   Layers3,
   LayoutDashboard,
@@ -63,6 +64,7 @@ export const navigation = [
     label: 'Vendor & Purchasing',
     items: [
       { key: 'vendors', label: 'Vendor Management', icon: Users },
+      { key: 'leads', label: 'Leads', icon: Inbox },
       { key: 'quote-requests', label: 'Quote Requests', icon: FileText },
       { key: 'purchase-orders', label: 'Purchase Orders', icon: ClipboardList },
       {
@@ -165,6 +167,7 @@ const reads: Record<Role, string[]> = {
     'analytics',
   ],
   [vendorCoordinator]: [
+    'leads',
     'quote-requests',
     'dashboard',
     'exceptions',
@@ -179,6 +182,7 @@ const reads: Record<Role, string[]> = {
     'shipments',
   ],
   [vendorProduction]: [
+    'leads',
     'quote-requests',
     'dashboard',
     'exceptions',
@@ -243,7 +247,9 @@ const reads: Record<Role, string[]> = {
 };
 const writes = {
   master: [admin],
+  'create-lead': [admin],
   'request-quotes': [admin],
+  'issue-quote-order': [admin],
   'submit-quote': [vendorCoordinator, vendorProduction],
   order: [procurement],
   demand: [procurement, planner],

@@ -9,6 +9,7 @@ import { execute, refreshRisks, validSession, type Command } from './commands';
 import { type Data, type Role, type Session } from './model';
 import { isVendor } from './navigation';
 import { seed } from './seed';
+import { restoreLeads } from './sourcing';
 
 export interface Store {
   data: Data;
@@ -139,12 +140,15 @@ export const useTower = create<Store>()(
     }),
     {
       name: storageKey,
-      version: 2,
-      // Older workspaces started signed in automatically. Keep their data and theme.
-      migrate: (saved): SavedWorkspace => ({
-        ...(saved as SavedWorkspace),
-        session: null,
-      }),
+      version: 3,
+      migrate: (saved, version): SavedWorkspace => {
+        const workspace = saved as SavedWorkspace;
+        return {
+          ...workspace,
+          data: restoreLeads(workspace.data),
+          session: version < 2 ? null : workspace.session,
+        };
+      },
       skipHydration: true,
       storage: workspaceStorage,
       partialize: ({ data, session, theme }) => ({ data, session, theme }),
