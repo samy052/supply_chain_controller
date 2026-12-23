@@ -1,6 +1,10 @@
 'use client';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import {
+  persist,
+  type PersistStorage,
+  type StorageValue,
+} from 'zustand/middleware';
 import { execute, refreshRisks, validSession, type Command } from './commands';
 import { type Data, type Role, type Session } from './model';
 import { isVendor } from './navigation';
@@ -21,6 +25,36 @@ export interface Store {
 }
 
 type SavedWorkspace = Pick<Store, 'data' | 'theme' | 'session'>;
+export const storageKey = 'virtual-it-control-tower';
+
+// Open demo tabs share orders and notifications while keeping their own login.
+// A new tab still starts with the last saved browser session.
+const workspaceStorage: PersistStorage<SavedWorkspace> = {
+  getItem(key) {
+    const value = localStorage.getItem(key);
+    if (!value) return null;
+    const saved: StorageValue<SavedWorkspace> = JSON.parse(value);
+    if (typeof window !== 'undefined') {
+      const tab = sessionStorage.getItem(key);
+      const session: Session | null = tab
+        ? JSON.parse(tab)
+        : saved.state.session;
+      saved.state.session =
+        session && validSession(saved.state.data, session) ? session : null;
+      sessionStorage.setItem(key, JSON.stringify(saved.state.session));
+    }
+    return saved;
+  },
+  setItem(key, value) {
+    if (typeof window !== 'undefined')
+      sessionStorage.setItem(key, JSON.stringify(value.state.session));
+    localStorage.setItem(key, JSON.stringify(value));
+  },
+  removeItem(key) {
+    if (typeof window !== 'undefined') sessionStorage.removeItem(key);
+    localStorage.removeItem(key);
+  },
+};
 
 function sessionForRole(
   data: Data,
@@ -67,13 +101,17 @@ export const useTower = create<Store>()(
         });
       },
       signIn: (role, password, vendorId) => {
-        if (password !== '123') throw new Error('Incorrect password. Try again.');
+        if (password !== '123')
+          throw new Error('Incorrect password. Try again.');
         set({ session: sessionForRole(get().data, role, undefined, vendorId) });
       },
       switchRole: (role, vendorId) => {
         const { data, session } = get();
         if (!session) throw new Error('Sign in to continue.');
-        if (session.role !== role || (vendorId && session.vendorId !== vendorId))
+        if (
+          session.role !== role ||
+          (vendorId && session.vendorId !== vendorId)
+        )
           set({
             session: sessionForRole(data, role, session.plantId, vendorId),
           });
@@ -100,7 +138,7 @@ export const useTower = create<Store>()(
       },
     }),
     {
-      name: 'virtual-it-control-tower',
+      name: storageKey,
       version: 2,
       // Older workspaces started signed in automatically. Keep their data and theme.
       migrate: (saved): SavedWorkspace => ({
@@ -108,7 +146,7 @@ export const useTower = create<Store>()(
         session: null,
       }),
       skipHydration: true,
-      storage: createJSONStorage(() => localStorage),
+      storage: workspaceStorage,
       partialize: ({ data, session, theme }) => ({ data, session, theme }),
     },
   ),

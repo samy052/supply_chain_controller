@@ -52,7 +52,7 @@ Use the header role control to switch roles. In a vendor workspace, use the auth
 | --- | --- |
 | Order Management | Order Management |
 | Component Requirements | Bill of Materials, Component Master, Product Master |
-| Vendor & Purchasing | Vendor Management, Purchase Orders, Vendor Acknowledgment |
+| Vendor & Purchasing | Vendor Management, Quote Requests, Purchase Orders, Vendor Acknowledgment |
 | Materials & Manufacturing | Raw Material Management, Production Tracking, Production Milestones, Quality Inspection, Finished Goods Readiness |
 | Logistics & Receiving | Dispatch Management, Shipment Tracking, Goods Receipt, Inventory Availability |
 | Assembly Planning | Assembly Readiness, Assembly Orders, Final Assembly |
@@ -65,6 +65,14 @@ Vendor Acknowledgment lists issued POs awaiting a vendor response. Final Assembl
 Order Management lists BOM shortfalls using inbound shipments due by the target date. Procurement can select an eligible supplier and create a linked draft PO from each unsourced mandatory component. Raw material lots are linked to production by vendor and component. Pending and failed lots block further production and release. Confirmed goods receipts link back to their shipments and forward to affected assembly orders. Dashboard KPIs, readiness reports, and the Assembly Readiness workspace use shared priority allocation.
 
 Most record identifiers open a detail view. Use the search control or `Ctrl+K` / `⌘K` to find workspaces and records. List views support sorting, pagination and browser CSV downloads. Purchase order, receipt and report views provide print layouts.
+
+## Request and compare vendor quotes
+
+1. As **Manufacturer Administrator**, select **Request quotes** on the dashboard or in **Order Management**. Enter the material, quantity, unit, delivery plant, days until delivery and any specifications. **Send to all vendors** invites every active or approved vendor at that time.
+2. Open the login page in another tab of the same browser profile and sign in as **Vendor Coordinator** or **Vendor Production User**. Open the bell notification or choose **Create quote** on the **Vendor Dashboard**. Enter the INR rate per unit, delivery time and optional terms. The total uses the full requested quantity. Each vendor can send one quote per request through the requested delivery date.
+3. In the admin tab, open the reply notification or **Quote Requests** to compare totals, delivery dates and terms. Vendors see only their own offers. Delivery time starts on the quote date, and the comparison flags late offers. Sending a request leaves purchase orders unchanged.
+
+Tabs on the same origin share demo data and notifications while retaining their own selected accounts. The demo uses the workspace date and browser storage. Separate devices and browser profiles do not synchronize.
 
 ## Walk through the 100-vehicle scenario
 

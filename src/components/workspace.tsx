@@ -14,6 +14,7 @@ import { OrderManagement } from './order-management';
 import { Activity, Exceptions, Notifications } from './operations';
 import { Assembly, Bom } from './planning';
 import { PurchaseOrders, Vendors } from './procurement';
+import { QuoteRequests } from './quote-requests';
 import { RawMaterials } from './raw-materials';
 import { dashboardRecordView } from '@/lib/dashboard-filters';
 import { useQuery } from './common';
@@ -49,6 +50,8 @@ function RoutedWorkspace({
         return <OrderManagement {...props} />;
       case 'vendors':
         return <Vendors {...props} />;
+      case 'quote-requests':
+        return <QuoteRequests {...props} />;
       case 'purchase-orders':
       case 'vendor-acknowledgment':
         return <PurchaseOrders {...props} />;

@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validSession } from '../src/lib/commands';
-import { admin, roles } from '../src/lib/model';
+import {
+  admin,
+  roles,
+  vendorCoordinator,
+  vendorProduction,
+} from '../src/lib/model';
+import {
+  dashboardTitle,
+  moduleLabel,
+  workspaceName,
+} from '../src/lib/navigation';
 import { demoAdmin } from '../src/lib/seed';
+
+test('dashboard branding follows the signed-in role', () => {
+  for (const role of roles) {
+    const vendor = role === vendorCoordinator || role === vendorProduction;
+    assert.equal(
+      workspaceName(role),
+      vendor ? 'Vendor Portal' : 'Control Tower',
+    );
+    assert.equal(
+      dashboardTitle(role),
+      vendor ? 'Vendor Dashboard' : 'Control Tower Dashboard',
+    );
+    assert.equal(
+      moduleLabel('dashboard', role),
+      vendor ? 'Vendor Dashboard' : 'Control Tower',
+    );
+    assert.equal(moduleLabel('purchase-orders', role), 'Purchase Orders');
+  }
+});
 
 test('demo login requires the shared password for every role', async (t) => {
   // Zustand looks up browser storage when the store module is loaded.

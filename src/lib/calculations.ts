@@ -1,15 +1,18 @@
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import {
+  admin,
   logistics,
   type AssemblyOrder,
   type CustomerOrder,
   type Data,
   type Exception,
   type GoodsReceipt,
+  type Notification,
   type PurchaseOrder,
   type RawMaterialBatch,
   type Session,
   type Shipment,
+  type Vendor,
 } from './model';
 import { assemblyReadiness } from './assembly-readiness';
 import { isVendor } from './navigation';
@@ -28,6 +31,17 @@ export const age = (from: string, to: string) =>
     parseISO(to.slice(0, 10)),
     parseISO(from.slice(0, 10)),
   );
+export const quoteRecipients = (vendors: Vendor[]) =>
+  vendors.filter((v) => v.status === 'Active' || v.status === 'Approved');
+export const quoteDeliveryDate = (day: string, days: number) =>
+  Number.isSafeInteger(days) && days >= 0 && days <= age(day, '9999-12-31')
+    ? dateAt(day, days)
+    : undefined;
+export function quoteTotal(quantity: number, unitRate: number) {
+  // Multiply thousandths of a unit by paise, then round the line total once.
+  const product = Math.round(quantity * 1000) * Math.round(unitRate * 100);
+  return Number.isSafeInteger(product) ? Math.round(product / 1000) / 100 : NaN;
+}
 export const latestCommit = (po: PurchaseOrder) =>
   po.revisions.filter((r) => r.status === 'Approved').at(-1)?.date ??
   po.originalCommit;
@@ -871,10 +885,47 @@ export function exceptions(d: Data, assemblies = assemblyReadiness(d)) {
   );
 }
 
+export function readableNotification(s: Session, n: Notification) {
+  return (
+    (n.role === 'Vendors'
+      ? isVendor(s.role)
+      : !n.role || s.role === admin || n.role === s.role) &&
+    (!isVendor(s.role) || n.vendorId === s.vendorId) &&
+    (!s.plantId || !n.plantId || s.plantId === n.plantId)
+  );
+}
 export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
   const vendorRole = isVendor(s.role);
   const vendor = vendorRole ? s.vendorId : vendorFilter;
-  if (!vendorRole && !vendor && !s.plantId && s.role !== logistics) return d;
+  const canSeeQuotes = s.role === admin || (vendorRole && !!vendor);
+  const quoteRequests = canSeeQuotes
+    ? d.quoteRequests
+        ?.filter(
+          (r) =>
+            (!s.plantId || r.plantId === s.plantId) &&
+            (!vendor || r.vendorIds.includes(vendor)),
+        )
+        .map((r) =>
+          vendor
+            ? {
+                ...r,
+                vendorIds: [vendor],
+                quotes: r.quotes.filter((q) => q.vendorId === vendor),
+              }
+            : r,
+        )
+    : [];
+  const audit = d.audit.filter(
+    (a) =>
+      (a.entity !== 'quote-requests' || canSeeQuotes) &&
+      (!vendor || a.vendorId === vendor) &&
+      (!s.plantId || !a.plantId || a.plantId === s.plantId),
+  );
+  const notifications = d.notifications.filter(
+    (n) => readableNotification(s, n) && (!vendor || n.vendorId === vendor),
+  );
+  if (!vendorRole && !vendor && !s.plantId && s.role !== logistics)
+    return { ...d, quoteRequests, audit, notifications };
   const assigned =
     s.role === logistics
       ? d.users.find((u) => u.id === s.userId)?.transporterIds
@@ -914,6 +965,7 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
     : d.assemblies.filter((a) => !plant || a.plantId === plant);
   return {
     ...d,
+    quoteRequests,
     orders,
     batches,
     inspections,
@@ -947,16 +999,8 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
     reservations: d.reservations.filter((r) =>
       assemblies.some((a) => a.id === r.assemblyId),
     ),
-    audit: d.audit.filter(
-      (a) =>
-        (!vendor || a.vendorId === vendor) &&
-        (!plant || !a.plantId || a.plantId === plant),
-    ),
-    notifications: d.notifications.filter(
-      (n) =>
-        (!vendor || n.vendorId === vendor) &&
-        (!plant || !n.plantId || n.plantId === plant),
-    ),
+    audit,
+    notifications,
     exceptions: Object.fromEntries(
       Object.entries(d.exceptions).filter(
         ([, e]) =>

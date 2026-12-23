@@ -510,6 +510,7 @@ export function seed(day = today()): Data {
     components,
     products,
     boms,
+    quoteRequests: [],
     orders,
     batches,
     inspections,

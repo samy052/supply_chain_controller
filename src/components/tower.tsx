@@ -38,23 +38,24 @@ import {
   moduleLabel,
   modules,
   navigation,
+  workspaceName,
 } from '@/lib/navigation';
 import { seed } from '@/lib/seed';
-import { useTower } from '@/lib/store';
+import { storageKey, useTower } from '@/lib/store';
 import { Dashboard } from './dashboard';
 import { FloatingAskAi } from './floating-ai';
 import { Workspace } from './workspace';
 import { dateLabel, Empty, PageTitle, Status } from './common';
 import { Dialog } from './ui/dialog';
 
-export function Brand() {
+export function Brand({ name }: { name: string }) {
   return (
     <div className="brand">
       <span className="brand-mark">
         <Layers3 size={23} strokeWidth={2.1} />
       </span>
       <div>
-        <strong>Control Tower</strong>
+        <strong>{name}</strong>
         <small>VIRTUAL IT SOLUTIONS</small>
       </div>
     </div>
@@ -74,14 +75,16 @@ function Login() {
     ['Active', 'Approved'].includes(v.status),
   );
   const [role, setRole] = useState<Role>(admin);
+  const brand = workspaceName(role);
   const [vendorId, setVendorId] = useState(vendors[0]?.id ?? '');
   const password = useRef<HTMLInputElement>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   return (
     <main className="login">
+      <title>{`${brand} | Virtual IT Solutions`}</title>
       <div className="login-side">
-        <Brand />
+        <Brand name={brand} />
         <div className="login-intro">
           <span className="eyebrow">Manufacturing operations</span>
           <h1>One view of your supply chain.</h1>
@@ -101,7 +104,7 @@ function Login() {
       </div>
       <div className="login-panel">
         <div>
-          <h2>Sign in to Control Tower</h2>
+          <h2>Sign in to {brand}</h2>
           <p className="muted">Select your role and enter the demo password.</p>
           <form
             onSubmit={(e) => {
@@ -229,6 +232,8 @@ function Shell({
   const raw = useTower((s) => s.data);
   const theme = useTower((s) => s.theme);
   const user = raw.users.find((u) => u.id === session.userId);
+  const brand = workspaceName(session.role);
+  const labelFor = (key: string) => moduleLabel(key, session.role);
   const notices = notificationsFor(raw, session);
   const unread = notices.filter(
     (n) => !n.readBy.includes(session.userId),
@@ -269,7 +274,7 @@ function Shell({
     ...modules
       .filter((m) => canRead(session.role, m.key))
       .map((m) => ({
-        title: m.label,
+        title: labelFor(m.key),
         caption: m.group,
         path: '/' + m.key + '/',
       })),
@@ -315,6 +320,7 @@ function Shell({
         'shell ' + (collapsed ? 'collapsed ' : '') + (mobile ? 'nav-open' : '')
       }
     >
+      <title>{`${brand} | Virtual IT Solutions`}</title>
       {mobile && (
         <button
           className="mobile-overlay"
@@ -324,8 +330,8 @@ function Shell({
       )}
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <Link href="/dashboard/" aria-label="Control Tower home">
-            <Brand />
+          <Link href="/dashboard/" aria-label={`${brand} home`}>
+            <Brand name={brand} />
           </Link>
           <button
             className="collapse-toggle"
@@ -350,9 +356,9 @@ function Shell({
         </div>
         <nav aria-label="Main navigation">
           {navigation.map((group) => {
-            const items = group.items.filter((m) =>
-              canRead(session.role, m.key),
-            );
+            const items = group.items
+              .filter((m) => canRead(session.role, m.key))
+              .map((m) => ({ ...m, label: labelFor(m.key) }));
             const isOpen =
               group.standalone || collapsed || Boolean(openGroups[group.label]);
             return (
@@ -426,7 +432,7 @@ function Shell({
                   <ChevronRight size={14} />
                 </>
               )}
-              <strong>{moduleLabel(page)}</strong>
+              <strong>{labelFor(page)}</strong>
             </div>
           </div>
           <div className="top-tools">
@@ -467,7 +473,10 @@ function Shell({
               <ChevronDown size={13} />
             </button>
             {isVendor(session.role) && (
-              <label className="plant-select" title="Switch vendor login">
+              <label
+                className="plant-select vendor-select"
+                title="Switch vendor login"
+              >
                 <Factory size={15} />
                 <select
                   aria-label="Switch vendor account"
@@ -545,7 +554,11 @@ function Shell({
                   onClick={() => {
                     useTower.getState().run({ type: 'read', id: n.id });
                     setBellOpen(false);
-                    router.push('/notifications/?record=' + n.id);
+                    router.push(
+                      n.entity === 'quote-requests'
+                        ? '/quote-requests/?record=' + n.entityId
+                        : '/notifications/?record=' + n.id,
+                    );
                   }}
                 >
                   <span>
@@ -600,7 +613,7 @@ function Shell({
         </main>
       </div>
       {search !== null && (
-        <Dialog title="Search Control Tower" onClose={() => setSearch(null)}>
+        <Dialog title={`Search ${brand}`} onClose={() => setSearch(null)}>
           <label className="search-field large-search">
             <Search size={18} />
             <input
@@ -660,9 +673,18 @@ export function Tower({ page }: { page: string }) {
   const theme = useTower((s) => s.theme);
   useEffect(() => {
     let mounted = true;
+    const syncWorkspace = (event: StorageEvent) => {
+      if (
+        event.storageArea === localStorage &&
+        event.key === storageKey &&
+        event.newValue
+      )
+        void useTower.persist.rehydrate();
+    };
+    window.addEventListener('storage', syncWorkspace);
     const initialize = async () => {
       await useTower.persist.rehydrate();
-      if (!localStorage.getItem('virtual-it-control-tower')) {
+      if (!localStorage.getItem(storageKey)) {
         useTower.setState({ data: refreshRisks(seed()) });
       } else {
         const currentData = useTower.getState().data;
@@ -689,6 +711,7 @@ export function Tower({ page }: { page: string }) {
     void initialize();
     return () => {
       mounted = false;
+      window.removeEventListener('storage', syncWorkspace);
     };
   }, []);
   useEffect(() => {
@@ -702,7 +725,8 @@ export function Tower({ page }: { page: string }) {
     return (
       <div className="initial-shell" aria-busy="true">
         <div />
-        <span>Control Tower</span>
+        <title>Virtual IT Solutions</title>
+        <span>Loading workspace…</span>
       </div>
     );
   return (

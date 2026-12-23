@@ -26,6 +26,7 @@ import { canAct, uid } from '@/lib/commands';
 import type { CustomerOrder, CustomerOrderLine, Data } from '@/lib/model';
 import { canRead } from '@/lib/navigation';
 import { PurchaseOrderForm } from './procurement';
+import { RequestQuotesButton } from './quote-requests';
 import { chartAxisTick, ChartTooltip } from './charts';
 import {
   act,
@@ -276,6 +277,7 @@ export function OrderManagement({
         title="Order Management"
         description="Capture customer and internal demand across multiple products, explode BOM component requirements, and track fulfillment."
       >
+        {canAct(s, 'request-quotes') && <RequestQuotesButton />}
         {canAct(s, 'demand') && (
           <button
             className="button primary"

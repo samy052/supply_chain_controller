@@ -51,7 +51,9 @@ import {
   dashboardFilterDefaults as defaults,
   filterDashboardData,
 } from '@/lib/dashboard-filters';
-import { canRead, isVendor } from '@/lib/navigation';
+import { canRead, dashboardTitle, isVendor } from '@/lib/navigation';
+import { canAct } from '@/lib/commands';
+import { QuoteInbox, RequestQuotesButton } from './quote-requests';
 import { dateAt } from '@/lib/seed';
 import type { Data, Session } from '@/lib/model';
 import {
@@ -131,7 +133,8 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
   const [advanced, setAdvanced] = useState(false);
   const [sparkFrame, setSparkFrame] = useState<SparklineTimeFrame>('7D');
   const [dateRange, setDateRange] = useState('');
-  const workspaceVendorId = isVendor(session.role) ? session.vendorId : undefined;
+  const vendorLogin = isVendor(session.role);
+  const workspaceVendorId = vendorLogin ? session.vendorId : undefined;
   const filters = useMemo(() => {
     const vendor =
       !workspaceVendorId && data.vendors.some((v) => v.id === filterValues.vendor)
@@ -361,13 +364,19 @@ export function Dashboard({ data, session }: { data: Data; session: Session }) {
     <>
       <PageTitle
         eyebrow="OPERATIONS OVERVIEW"
-        title="Control Tower Dashboard"
-        description="Monitor supplier commitments, inbound logistics, and assembly readiness."
+        title={dashboardTitle(session.role)}
+        description={
+          vendorLogin
+            ? 'Track your purchase orders, materials, production, and quality checks.'
+            : 'Monitor supplier commitments, inbound logistics, and assembly readiness.'
+        }
       >
+        {canAct(session, 'request-quotes') && <RequestQuotesButton />}
         <span className="live-pill">
           <i /> Demo workspace
         </span>
       </PageTitle>
+      <QuoteInbox data={data} session={session} />
       <section className="dashboard-kpis" aria-labelledby="dashboard-kpi-title">
         <div className="dashboard-kpi-heading">
           <div>

@@ -11,7 +11,11 @@ import {
   inspectable,
   physical,
   productionEligible,
+  quoteDeliveryDate,
+  quoteRecipients,
+  quoteTotal,
   rawMaterialProduction,
+  readableNotification,
   readiness,
   receiptLines,
   sum,
@@ -20,6 +24,7 @@ import {
   admin,
   logistics,
   qualityTeam,
+  quoteUnits,
   vendorCoordinator,
   type AssemblyOrder,
   type AuditLog,
@@ -36,6 +41,7 @@ import {
   type ProductionBatch,
   type PurchaseOrder,
   type QualityInspection,
+  type QuoteRequest,
   type RawMaterialBatch,
   type Session,
   type Settings,
@@ -58,6 +64,22 @@ type Master =
   | { kind: 'transporters'; record: Transporter };
 export type Command =
   | ({ type: 'master' } & Master)
+  | {
+      type: 'request-quotes';
+      material: string;
+      quantity: number;
+      unit: QuoteRequest['unit'];
+      plantId: string;
+      days: number;
+      specifications: string;
+    }
+  | {
+      type: 'submit-quote';
+      id: string;
+      unitRate: number;
+      days: number;
+      terms: string;
+    }
   | { type: 'order'; record: PurchaseOrder }
   | { type: 'demand'; record: CustomerOrder }
   | { type: 'raw-material'; record: RawMaterialBatch }
@@ -143,6 +165,8 @@ const put = <T extends { id: string }>(list: T[], record: T) => {
 };
 const authorization: Record<Command['type'], Permission> = {
   master: 'master',
+  'request-quotes': 'request-quotes',
+  'submit-quote': 'submit-quote',
   order: 'order',
   demand: 'demand',
   'raw-material': 'raw-material',
@@ -195,13 +219,6 @@ export function validSession(d: Data, s: Session) {
             v.id === s.vendorId && ['Active', 'Approved'].includes(v.status),
         ))) &&
     (!s.plantId || d.plants.some((p) => p.id === s.plantId && p.active))
-  );
-}
-function readableNotification(s: Session, n: Data['notifications'][number]) {
-  return (
-    (!n.role || s.role === admin || n.role === s.role) &&
-    (!isVendor(s.role) || n.vendorId === s.vendorId) &&
-    (!s.plantId || !n.plantId || s.plantId === n.plantId)
   );
 }
 export function notificationsFor(d: Data, s: Session) {
@@ -467,6 +484,114 @@ export function execute(original: Data, s: Session, c: Command): Data {
     d.audit.unshift(entry);
   };
   switch (c.type) {
+    case 'request-quotes': {
+      const links = scope(undefined, c.plantId);
+      const plant = d.plants.find((p) => p.id === c.plantId && p.active);
+      ensure(plant, 'Choose an active delivery plant.');
+      ensure(c.material.trim(), 'Enter the material you need.');
+      ensure(
+        quoteUnits.includes(c.unit) &&
+          materialQuantity(c.quantity) &&
+          (c.unit !== 'pieces' || integer(c.quantity)),
+        'Use a positive quantity with up to three decimals or a whole number of pieces.',
+      );
+      const required = quoteDeliveryDate(d.day, c.days);
+      ensure(required, 'Enter a valid number of whole days until delivery.');
+      const vendorIds = quoteRecipients(d.vendors).map((v) => v.id);
+      ensure(vendorIds.length, 'No active or approved vendors are available.');
+      const requests = (d.quoteRequests ??= []);
+      const request: QuoteRequest = {
+        id: uid(),
+        number: 'RFQ-' + (1001 + requests.length),
+        date: d.day,
+        material: c.material.trim(),
+        quantity: c.quantity,
+        unit: c.unit,
+        plantId: plant.id,
+        required,
+        specifications: c.specifications.trim(),
+        vendorIds,
+        quotes: [],
+      };
+      requests.unshift(request);
+      event(
+        'quote-requests',
+        request.id,
+        'Quotes requested',
+        null,
+        structuredClone(request),
+        request.number + ' · ' + request.material,
+        links,
+      );
+      for (const vendorId of vendorIds) {
+        notify(d, {
+          vendorId,
+          plantId: plant.id,
+          role: 'Vendors',
+          entity: 'quote-requests',
+          entityId: request.id,
+          title: 'Quote requested · ' + request.material,
+          description: `${request.number} · ${c.quantity} ${c.unit} · ${plant.city} by ${required} (${c.days} ${c.days === 1 ? 'day' : 'days'})`,
+          severity: 'Information',
+        });
+      }
+      break;
+    }
+    case 'submit-quote': {
+      const request = d.quoteRequests?.find((r) => r.id === c.id);
+      const vendor = d.vendors.find((v) => v.id === s.vendorId);
+      ensure(
+        vendor && request && request.vendorIds.includes(vendor.id),
+        'This request is not available to your vendor.',
+      );
+      const links = scope(vendor.id, request.plantId);
+      ensure(
+        d.day <= request.required,
+        'The requested delivery date has passed.',
+      );
+      ensure(
+        !request.quotes.some((q) => q.vendorId === vendor.id),
+        'Your vendor has already sent a quote for this request.',
+      );
+      const delivery = quoteDeliveryDate(d.day, c.days);
+      ensure(delivery, 'Enter a valid delivery time in whole days.');
+      const total = quoteTotal(request.quantity, c.unitRate);
+      ensure(
+        c.unitRate > 0 &&
+          Math.round(c.unitRate * 100) / 100 === c.unitRate &&
+          Number.isFinite(total) &&
+          total > 0,
+        'Enter a positive rate with up to two decimals and a valid total.',
+      );
+      const quote = {
+        vendorId: vendor.id,
+        vendorName: vendor.name,
+        date: d.day,
+        unitRate: c.unitRate,
+        delivery,
+        terms: c.terms.trim(),
+      };
+      request.quotes.push(quote);
+      event(
+        'quote-requests',
+        request.id,
+        'Quote submitted',
+        null,
+        quote,
+        request.number + ' · ' + vendor.name,
+        links,
+      );
+      notify(d, {
+        ...links,
+        role: admin,
+        entity: 'quote-requests',
+        entityId: request.id,
+        title: 'Quote received · ' + vendor.name,
+        description: `${request.number} · ${request.material} · ₹${total.toLocaleString('en-IN')} · Delivery ${delivery}`,
+        severity: 'Information',
+      });
+      break;
+    }
     case 'demand': {
       const r = c.record;
       const links = scope(undefined, r.plantId);

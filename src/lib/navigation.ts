@@ -10,6 +10,7 @@ import {
   Factory,
   FileChartColumn,
   FileClock,
+  FileText,
   Gauge,
   Layers3,
   LayoutDashboard,
@@ -62,6 +63,7 @@ export const navigation = [
     label: 'Vendor & Purchasing',
     items: [
       { key: 'vendors', label: 'Vendor Management', icon: Users },
+      { key: 'quote-requests', label: 'Quote Requests', icon: FileText },
       { key: 'purchase-orders', label: 'Purchase Orders', icon: ClipboardList },
       {
         key: 'vendor-acknowledgment',
@@ -142,6 +144,7 @@ export const navigation = [
 export const modules = navigation.flatMap((group) =>
   group.items.map((item) => ({ ...item, group: group.label })),
 );
+const moduleLabels = new Map(modules.map(({ key, label }) => [key, label]));
 const reads: Record<Role, string[]> = {
   [admin]: ['*'],
   [procurement]: [
@@ -162,6 +165,7 @@ const reads: Record<Role, string[]> = {
     'analytics',
   ],
   [vendorCoordinator]: [
+    'quote-requests',
     'dashboard',
     'exceptions',
     'activity',
@@ -175,6 +179,7 @@ const reads: Record<Role, string[]> = {
     'shipments',
   ],
   [vendorProduction]: [
+    'quote-requests',
     'dashboard',
     'exceptions',
     'activity',
@@ -238,6 +243,8 @@ const reads: Record<Role, string[]> = {
 };
 const writes = {
   master: [admin],
+  'request-quotes': [admin],
+  'submit-quote': [vendorCoordinator, vendorProduction],
   order: [procurement],
   demand: [procurement, planner],
   acknowledge: [vendorCoordinator],
@@ -290,6 +297,14 @@ export const canRead = (role: Role, page: string) => {
   );
 };
 export const canWrite = (role: Role, action: Permission) =>
-  role === admin || (writes[action] as readonly Role[]).includes(role);
-export const moduleLabel = (key: string) =>
-  modules.find((module) => module.key === key)?.label ?? key;
+  (role === admin && action !== 'submit-quote') ||
+  (writes[action] as readonly Role[]).includes(role);
+export const workspaceName = (role: Role) =>
+  isVendor(role) ? 'Vendor Portal' : 'Control Tower';
+const vendorDashboard = 'Vendor Dashboard';
+export const dashboardTitle = (role: Role) =>
+  isVendor(role) ? vendorDashboard : 'Control Tower Dashboard';
+export const moduleLabel = (key: string, role?: Role) =>
+  key === 'dashboard' && role && isVendor(role)
+    ? vendorDashboard
+    : (moduleLabels.get(key) ?? key);

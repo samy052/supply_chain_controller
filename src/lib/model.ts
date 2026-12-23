@@ -100,6 +100,34 @@ export interface BillOfMaterials {
   revision: string;
   items: BOMItem[];
 }
+export const quoteUnits = [
+  'kg',
+  'tonnes',
+  'metres',
+  'litres',
+  'pieces',
+] as const;
+export interface VendorQuote {
+  vendorId: string;
+  vendorName: string;
+  date: string;
+  unitRate: number;
+  delivery: string;
+  terms: string;
+}
+export interface QuoteRequest {
+  id: string;
+  number: string;
+  material: string;
+  quantity: number;
+  unit: (typeof quoteUnits)[number];
+  plantId: string;
+  date: string;
+  required: string;
+  specifications: string;
+  vendorIds: string[];
+  quotes: VendorQuote[];
+}
 export interface PurchaseOrderRevision {
   id: string;
   date: string;
@@ -345,7 +373,7 @@ export interface Notification {
   description: string;
   entity: string;
   entityId: string;
-  role?: Role;
+  role?: Role | 'Vendors';
   vendorId?: string;
   plantId?: string;
   severity: Severity;
@@ -477,6 +505,7 @@ export interface Data {
   boms: BillOfMaterials[];
   customerOrders?: CustomerOrder[];
   rawMaterials?: RawMaterialBatch[];
+  quoteRequests?: QuoteRequest[];
   orders: PurchaseOrder[];
   batches: ProductionBatch[];
   inspections: QualityInspection[];
