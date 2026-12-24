@@ -56,8 +56,9 @@ import { canAct } from '@/lib/commands';
 import { QuoteInbox } from './quote-requests';
 import { NewLeadButton } from './leads';
 import { VendorDashboard } from './vendor-dashboard';
+import { CustomerDashboard, CustomerOrderInbox } from './customer-portal';
 import { dateAt } from '@/lib/seed';
-import type { Data, Session } from '@/lib/model';
+import { admin, customer, type Data, type Session } from '@/lib/model';
 import {
   buildTrendSeries,
   InteractiveSparkline,
@@ -129,6 +130,7 @@ function dashboardLink(
 type DashboardProps = { data: Data; session: Session };
 
 export function Dashboard(props: DashboardProps) {
+  if (props.session.role === customer) return <CustomerDashboard {...props} />;
   return isVendor(props.session.role) ? (
     <VendorDashboard {...props} />
   ) : (
@@ -381,6 +383,7 @@ function OperationsDashboard({ data, session }: DashboardProps) {
           <i /> Demo workspace
         </span>
       </PageTitle>
+      {session.role === admin && <CustomerOrderInbox data={data} />}
       <QuoteInbox data={data} session={session} />
       <section className="dashboard-kpis" aria-labelledby="dashboard-kpi-title">
         <div className="dashboard-kpi-heading">

@@ -8,6 +8,7 @@ export const roles = [
   'Warehouse / Receiving Team',
   'Production Planner',
   'Management User',
+  'Customer',
 ] as const;
 export type Role = (typeof roles)[number];
 export const [
@@ -20,6 +21,7 @@ export const [
   warehouse,
   planner,
   management,
+  customer,
 ] = roles;
 export interface Session {
   userId: string;
@@ -118,6 +120,7 @@ export interface VendorQuote {
 }
 export interface Lead {
   id: string;
+  demandOrderId?: string;
   number: string;
   material: string;
   quantity: number;
@@ -391,6 +394,7 @@ export interface Notification {
   entity: string;
   entityId: string;
   role?: Role | 'Vendors';
+  customerId?: string;
   vendorId?: string;
   plantId?: string;
   severity: Severity;
@@ -468,11 +472,36 @@ export interface CustomerOrderLine {
   productId: string;
   quantity: number;
 }
+export const orderStages = [
+  'Confirmed',
+  'In Fulfillment',
+  'Ready for Assembly',
+  'In Assembly',
+  'Ready to Dispatch',
+  'Dispatched',
+  'In Transit',
+  'Out for Delivery',
+  'Delivered',
+] as const;
+export type OrderStage = (typeof orderStages)[number];
+export interface OrderUpdate {
+  status: CustomerOrder['status'];
+  date: string;
+  time?: string;
+  note?: string;
+  eta?: string;
+  carrier?: string;
+  reference?: string;
+  location?: string;
+  receivedBy?: string;
+  customerConfirmed?: boolean;
+}
 export interface CustomerOrder {
   id: string;
   number: string;
   type: 'Customer Order' | 'Internal Demand';
   customer: string;
+  customerId?: string;
   plantId: string;
   productId: string;
   quantity: number;
@@ -480,13 +509,8 @@ export interface CustomerOrder {
   orderDate: string;
   targetDate: string;
   priority: 'Standard' | 'High' | 'Urgent';
-  status:
-    | 'Draft'
-    | 'Confirmed'
-    | 'In Fulfillment'
-    | 'Ready for Assembly'
-    | 'Dispatched'
-    | 'Shortage Risk';
+  status: OrderStage | 'Draft' | 'Shortage Risk';
+  tracking?: OrderUpdate[];
 }
 export interface RawMaterialBatch {
   id: string;

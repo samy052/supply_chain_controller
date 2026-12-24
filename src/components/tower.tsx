@@ -31,7 +31,14 @@ import {
 import { Toaster, toast } from 'sonner';
 import { notificationsFor, refreshRisks } from '@/lib/commands';
 import { exceptions, scoped } from '@/lib/calculations';
-import { admin, roles, type Data, type Role, type Session } from '@/lib/model';
+import {
+  admin,
+  customer,
+  roles,
+  type Data,
+  type Role,
+  type Session,
+} from '@/lib/model';
 import {
   canRead,
   isVendor,
@@ -70,6 +77,10 @@ const initials = (name: string) =>
     .map((x) => x[0])
     .join('');
 function Login() {
+  const customers = useTower((s) => s.data.users).filter(
+    (u) => u.active && u.role === customer,
+  );
+  const [customerId, setCustomerId] = useState(customers[0]?.id ?? '');
   const router = useRouter();
   const vendors = useTower((s) => s.data.vendors).filter((v) =>
     ['Active', 'Approved'].includes(v.status),
@@ -115,7 +126,11 @@ function Login() {
                   .signIn(
                     role,
                     password.current?.value ?? '',
-                    isVendor(role) ? vendorId || vendors[0]?.id : undefined,
+                    role === customer
+                      ? customerId
+                      : isVendor(role)
+                        ? vendorId || vendors[0]?.id
+                        : undefined,
                   );
                 router.replace('/dashboard/');
               } catch (err) {
@@ -148,6 +163,30 @@ function Login() {
                 <ChevronDown size={16} aria-hidden="true" />
               </div>
             </div>
+            {role === customer && (
+              <div className="form-field">
+                <label htmlFor="customer-account">Customer account</label>
+                <div className="login-input">
+                  <Building2 size={17} aria-hidden="true" />
+                  <select
+                    id="customer-account"
+                    required
+                    value={customerId}
+                    onChange={(e) => {
+                      setCustomerId(e.target.value);
+                      setError('');
+                    }}
+                  >
+                    {customers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={16} aria-hidden="true" />
+                </div>
+              </div>
+            )}
             {isVendor(role) && (
               <div className="form-field">
                 <label htmlFor="vendor-account">Vendor account</label>
@@ -233,6 +272,7 @@ function Shell({
   const theme = useTower((s) => s.theme);
   const user = raw.users.find((u) => u.id === session.userId);
   const brand = workspaceName(session.role);
+  const customerView = session.role === customer;
   const labelFor = (key: string) => moduleLabel(key, session.role);
   const notices = notificationsFor(raw, session);
   const unread = notices.filter(
@@ -240,9 +280,11 @@ function Shell({
   ).length;
   const alerts = useMemo(
     () =>
-      exceptions(data).filter((e) => e.active && e.severity === 'Critical')
-        .length,
-    [data],
+      customerView
+        ? 0
+        : exceptions(data).filter((e) => e.active && e.severity === 'Critical')
+            .length,
+    [data, customerView],
   );
   const current = modules.find((m) => m.key === page);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
@@ -275,9 +317,16 @@ function Shell({
       .filter((m) => canRead(session.role, m.key))
       .map((m) => ({
         title: labelFor(m.key),
-        caption: m.group,
+        caption: customerView ? brand : m.group,
         path: '/' + m.key + '/',
       })),
+    ...(q && canRead(session.role, 'customer-orders')
+      ? (data.customerOrders ?? []).map((order) => ({
+          title: order.number,
+          caption: order.customer + ' · ' + order.status,
+          path: '/customer-orders/?record=' + order.id,
+        }))
+      : []),
     ...(q && canRead(session.role, 'leads')
       ? (data.leads ?? []).map((lead) => ({
           title: lead.number,
@@ -325,7 +374,8 @@ function Shell({
     try {
       useTower.getState().switchRole(role);
       setRoleOpen(false);
-      if (!canRead(role, page)) router.push('/dashboard/');
+      if (!canRead(role, page) || role === customer || customerView)
+        router.push('/dashboard/');
       toast.success('Switched to ' + shortRole(role));
     } catch (e) {
       toast.error((e as Error).message);
@@ -367,8 +417,10 @@ function Shell({
             <Building2 size={17} />
           </div>
           <div>
-            <strong>Apex Automotive</strong>
-            <small>Manufacturing workspace</small>
+            <strong>{customerView ? user?.name : 'Apex Automotive'}</strong>
+            <small>
+              {customerView ? 'Customer account' : 'Manufacturing workspace'}
+            </small>
           </div>
         </div>
         <nav aria-label="Main navigation">
@@ -376,15 +428,18 @@ function Shell({
             const items = group.items
               .filter((m) => canRead(session.role, m.key))
               .map((m) => ({ ...m, label: labelFor(m.key) }));
+            const standalone = customerView || group.standalone;
             const isOpen =
-              group.standalone || collapsed || Boolean(openGroups[group.label]);
+              standalone || collapsed || Boolean(openGroups[group.label]);
             return (
               items.length > 0 && (
                 <div
                   key={group.label}
-                  className={group.standalone ? 'nav-group nav-standalone' : 'nav-group'}
+                  className={
+                    standalone ? 'nav-group nav-standalone' : 'nav-group'
+                  }
                 >
-                  {!group.standalone && (
+                  {!standalone && (
                     <button
                       type="button"
                       className="nav-heading-btn"
@@ -406,7 +461,9 @@ function Shell({
                         key={m.key}
                         href={'/' + m.key + '/'}
                         onClick={() => setMobile(false)}
-                        className={'nav-item ' + (page === m.key ? 'active' : '')}
+                        className={
+                          'nav-item ' + (page === m.key ? 'active' : '')
+                        }
                         aria-current={page === m.key ? 'page' : undefined}
                       >
                         <m.icon size={17} />
@@ -422,11 +479,13 @@ function Shell({
           })}
         </nav>
         <div className="sidebar-foot">
-          <Link href="/demo/">
-            <Play size={15} />
-            <span>Demo Center</span>
-            <ChevronRight size={14} />
-          </Link>
+          {canRead(session.role, 'demo') && (
+            <Link href="/demo/">
+              <Play size={15} />
+              <span>Demo Center</span>
+              <ChevronRight size={14} />
+            </Link>
+          )}
           <div>
             <i /> Browser-local workspace
           </div>
@@ -445,7 +504,9 @@ function Shell({
             <div className="breadcrumb">
               {(!current || current.group !== current.label) && (
                 <>
-                  <span>{current?.group ?? 'Overview'}</span>
+                  <span>
+                    {customerView ? brand : (current?.group ?? 'Overview')}
+                  </span>
                   <ChevronRight size={14} />
                 </>
               )}
@@ -518,16 +579,18 @@ function Shell({
                 <ChevronDown size={13} />
               </label>
             )}
-            <button
-              className="icon-button bell-button"
-              aria-label={
-                'Notifications' + (unread ? ' (' + unread + ' unread)' : '')
-              }
-              onClick={() => setBellOpen(!bellOpen)}
-            >
-              <Bell size={20} />
-              {unread > 0 && <i />}
-            </button>
+            {canRead(session.role, 'notifications') && (
+              <button
+                className="icon-button bell-button"
+                aria-label={
+                  'Notifications' + (unread ? ' (' + unread + ' unread)' : '')
+                }
+                onClick={() => setBellOpen(!bellOpen)}
+              >
+                <Bell size={20} />
+                {unread > 0 && <i />}
+              </button>
+            )}
             <button
               className="avatar"
               aria-label="User profile"
@@ -559,7 +622,7 @@ function Shell({
               </button>
             </div>
           )}
-          {bellOpen && (
+          {bellOpen && canRead(session.role, 'notifications') && (
             <div className="popover notification-pop">
               <strong>
                 Notifications <span>{unread} unread</span>
@@ -573,6 +636,7 @@ function Shell({
                     setBellOpen(false);
                     router.push(
                       n.entity === 'quote-requests' ||
+                        n.entity === 'customer-orders' ||
                         (n.entity === 'purchase-orders' && n.role === 'Vendors')
                         ? '/' + n.entity + '/?record=' + n.entityId
                         : '/notifications/?record=' + n.id,
@@ -638,7 +702,11 @@ function Shell({
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Find pages, purchase orders, vendors or shipments…"
+              placeholder={
+                customerView
+                  ? 'Find your orders…'
+                  : 'Find pages, orders, vendors or shipments…'
+              }
             />
           </label>
           <div className="search-results">
@@ -680,7 +748,7 @@ function Shell({
           </div>
         </Dialog>
       )}
-      <FloatingAskAi data={data} />
+      {canRead(session.role, 'ask-ai') && <FloatingAskAi data={data} />}
     </div>
   );
 }
@@ -768,7 +836,7 @@ export function Tower({ page }: { page: string }) {
             <Dashboard data={visible} session={session} />
           ) : (
             <Workspace
-              key={page + '-' + session.role + '-' + session.vendorId}
+              key={page + '-' + session.userId + '-' + session.vendorId}
               page={page}
               data={visible}
               session={session}

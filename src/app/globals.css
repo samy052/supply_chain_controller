@@ -280,6 +280,8 @@ small {
 .sidebar-workspace strong {
   color: var(--heading);
   font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .sidebar-workspace small {
   color: var(--muted);
@@ -1779,6 +1781,23 @@ tbody tr:hover td {
   border-radius: 7px;
   background: var(--surface-alt);
   margin-top: 7px;
+}
+.order-line-labels,
+.order-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 85px 34px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.order-line-labels {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.order-line input,
+.order-line select {
+  min-width: 0;
+  width: 100%;
 }
 .line-footer {
   display: flex;

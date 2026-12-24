@@ -868,7 +868,8 @@ export function PurchaseOrders({
                 })),
               ...(d.customerOrders ?? [])
                 .filter((order) =>
-                  p.items.some((item) => item.demandOrderId === order.id),
+                  sourceLead?.demandOrderId === order.id ||
+                    p.items.some((item) => item.demandOrderId === order.id),
                 )
                 .map((order) => ({
                   page: 'customer-orders',

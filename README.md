@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). Choose a demo role from **Username**, enter `123` in **Password**, and select **Sign in**. All nine roles share this demo password. The browser remembers the session until you sign out from the profile menu. You can also open the [login screen](http://localhost:3000/login/) directly.
+Open [localhost:3000](http://localhost:3000). Choose a demo role from **Username**, enter `123` in **Password**, and select **Sign in**. All demo roles share this password. The browser remembers the session until you sign out from the profile menu. You can also open the [login screen](http://localhost:3000/login/) directly.
 
 ```sh
 npm run typecheck
@@ -43,6 +43,7 @@ The production build generates a static site in `out/`. Serve that directory at 
 | Warehouse / Receiving Team   | Reconcile plant arrivals and post accepted, damaged, rejected, short and excess receipts       |
 | Production Planner           | Manage BOMs, demand and inventory reservations, and record planning decisions                  |
 | Management User              | Review consolidated dashboards, exceptions, reports and vendor scorecards                      |
+| Customer                     | Order finished products and review the signed-in company's orders and delivery targets         |
 
 Use the header role control to switch roles. In a vendor workspace, use the authorized vendor selector to view assignments. The header plant selector sets the workspace scope. Route guards and command permissions are simulated frontend controls. Data and audit history are browser-local and can be changed through browser developer tools.
 
@@ -65,6 +66,23 @@ Vendor Acknowledgment lists issued POs awaiting a vendor response. Final Assembl
 Order Management lists BOM shortfalls using inbound shipments due by the target date. Procurement can select an eligible supplier and create a linked draft PO from each unsourced mandatory component. Raw material lots are linked to production by vendor and component. Pending and failed lots block further production and release. Confirmed goods receipts link back to their shipments and forward to affected assembly orders. Dashboard KPIs, readiness reports, and the Assembly Readiness workspace use shared priority allocation.
 
 Most record identifiers open a detail view. Use the search control or `Ctrl+K` / `⌘K` to find workspaces and records. List views support sorting, pagination and browser CSV downloads. Purchase order, receipt and report views provide print layouts.
+
+## Place a customer order
+
+1. Open [Login](http://localhost:3000/login/), choose **Customer**, select a company and enter the demo password `123`.
+2. On **Customer Dashboard**, select **New order** or choose a product. Enter a delivery plant, target date, priority and quantity. Use **Add product** to include more items, then select **Place order**.
+3. Open **My Orders** to review the confirmed order. This page shows orders linked to the signed-in customer account. The demo includes three company accounts, each with its own sample order.
+4. In another tab of the same browser profile, sign in as **Manufacturer Administrator**. Open the latest entry in **Customer orders** or the bell notification to review the order and its component requirements in **Order Management**. The selected plant filters orders and notifications.
+
+## Track a customer order through delivery
+
+1. From either dashboard, open the order. **Track order** also opens it from **My Orders** or **Order Management**. Both views show the current stage, expected delivery and tracking history. The three most recently updated orders appear on each dashboard.
+2. The administrator can choose **Start fulfillment** or **New lead for order**. Sending a linked quote request starts fulfillment. Linked purchase orders, supplier confirmations, production and incoming component receipts add progress updates. Customers see progress without supplier quotes or internal component details.
+3. Use the next action on the order to record readiness and assembly. Linked assembly orders also update progress automatically. When assemblies are linked, all ordered quantities must be completed for each product before dispatch.
+4. At **Dispatch order**, enter the carrier, tracking number and expected delivery date. Advance to **In Transit** and **Out for Delivery**. **Post update** records a location, revised ETA or note without advancing the stage. The customer's bell links to the order.
+5. The customer can **Confirm receipt** after dispatch and enter the recipient's name. The administrator receives a notification. The administrator can also record the delivery and recipient after the order goes out for delivery.
+
+The demo synchronizes tabs in the same browser profile and origin. Locations are reported by the administrator. Tracking uses the workspace date and time of entry in IST. Carrier GPS, background polling and cross-device synchronization are outside this browser-only demo.
 
 ## Vendor dashboard
 

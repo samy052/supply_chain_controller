@@ -11,6 +11,8 @@ import { DemoCenter } from './demo-center';
 import { Inventory, Receipts, Shipments } from './logistics';
 import { FinishedGoods, Production, Quality } from './manufacturing';
 import { OrderManagement } from './order-management';
+import { CustomerNotifications, MyOrders } from './customer-portal';
+import { customer } from '@/lib/model';
 import { Activity, Exceptions, Notifications } from './operations';
 import { Assembly, Bom } from './planning';
 import { PurchaseOrders, Vendors } from './procurement';
@@ -48,7 +50,11 @@ function RoutedWorkspace({
       case 'ask-ai':
         return <AskAiPage {...props} />;
       case 'customer-orders':
-        return <OrderManagement {...props} />;
+        return session.role === customer ? (
+          <MyOrders {...props} />
+        ) : (
+          <OrderManagement {...props} />
+        );
       case 'vendors':
         return <Vendors {...props} />;
       case 'leads':
@@ -87,7 +93,11 @@ function RoutedWorkspace({
       case 'activity':
         return <Activity {...props} />;
       case 'notifications':
-        return <Notifications {...props} />;
+        return session.role === customer ? (
+          <CustomerNotifications {...props} />
+        ) : (
+          <Notifications {...props} />
+        );
       case 'components':
       case 'products':
       case 'transporters':

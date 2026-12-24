@@ -4,6 +4,7 @@ import { Cloud, FileUp, Link2, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { canAct, uid } from '@/lib/commands';
 import {
   admin,
+  customer,
   roles,
   type Component,
   type Data,
@@ -430,7 +431,11 @@ export function Workflow({
               'Minimum severity',
               options(['Information', 'Warning', 'High', 'Critical']),
             ),
-            selectField('recipient', 'Escalation recipient', options(roles)),
+            selectField(
+              'recipient',
+              'Escalation recipient',
+              options(roles.filter((r) => r !== customer)),
+            ),
             selectField('enabled', 'Enabled', yesNo),
             selectField('email', 'Simulate email delivery', yesNo),
             selectField('sms', 'Simulate SMS delivery', yesNo),

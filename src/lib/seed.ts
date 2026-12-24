@@ -1,6 +1,7 @@
 import { addDays, formatISO, parseISO } from 'date-fns';
 import {
   admin,
+  customer,
   logistics,
   milestoneNames,
   planner,
@@ -10,6 +11,7 @@ import {
   vendorProduction,
   type Data,
   type ShipmentStatus,
+  type User,
 } from './model';
 
 export const dateAt = (day: string, offset = 0) =>
@@ -109,6 +111,38 @@ const userNames = [
   'Meera Joshi',
   'Arjun Kapoor',
 ];
+const customerAccounts = [
+  { id: 'u9', name: 'Bharat Mobility Fleet Ltd.', orderId: 'co-1' },
+  { id: 'u10', name: 'Deccan Commercial Motors', orderId: 'co-3' },
+  { id: 'u11', name: 'Western Logistics Corp', orderId: 'co-4' },
+];
+
+// Only the three known sample orders can be attributed to an account on upgrade.
+export function withCustomerAccounts(data: Data): Data {
+  const accounts: User[] = customerAccounts
+    .filter((a) => !data.users.some((u) => u.id === a.id))
+    .map(({ id, name }) => ({
+      id,
+      name,
+      email: id + '@customer.example',
+      role: customer,
+      active: true,
+      vendorIds: [],
+    }));
+  return {
+    ...data,
+    users: [...data.users, ...accounts],
+    customerOrders: data.customerOrders?.map((order) => {
+      const account = customerAccounts.find(
+        (a) => a.orderId === order.id && a.name === order.customer,
+      );
+      return account && order.type === 'Customer Order' && !order.customerId
+        ? { ...order, customerId: account.id }
+        : order;
+    }),
+  };
+}
+
 export function seed(day = today()): Data {
   const d = (offset: number) => dateAt(day, offset);
   const plants = [
@@ -177,18 +211,20 @@ export function seed(day = today()): Data {
       score: 76 + ((i * 11 + month * 7) % 23),
     })),
   }));
-  const users = roles.map((role, i) => ({
-    id: 'u' + i,
-    name: userNames[i],
-    email: userNames[i].toLowerCase().replace(' ', '.') + '@apex.example',
-    role,
-    active: true,
-    vendorIds:
-      role === vendorCoordinator || role === vendorProduction
-        ? vendors.map((v) => v.id)
-        : [],
-    transporterIds: role === logistics ? ['t0', 't1'] : undefined,
-  }));
+  const users = roles
+    .filter((role) => role !== customer)
+    .map((role, i) => ({
+      id: 'u' + i,
+      name: userNames[i],
+      email: userNames[i].toLowerCase().replace(' ', '.') + '@apex.example',
+      role,
+      active: true,
+      vendorIds:
+        role === vendorCoordinator || role === vendorProduction
+          ? vendors.map((v) => v.id)
+          : [],
+      transporterIds: role === logistics ? ['t0', 't1'] : undefined,
+    }));
   const products = [
     'Apex X1 Automobile',
     'Apex T2 Utility',
@@ -497,7 +533,7 @@ export function seed(day = today()): Data {
       });
     }
   }
-  return {
+  return withCustomerAccounts({
     day,
     initializedDay: day,
     manufacturer: {
@@ -550,7 +586,7 @@ export function seed(day = today()): Data {
         id: 'co-1',
         number: 'ORD-2026-101',
         type: 'Customer Order',
-        customer: 'Bharat Mobility Fleet Ltd.',
+        customer: customerAccounts[0].name,
         plantId: plants[0]?.id ?? 'p0',
         productId: products[0]?.id ?? 'pr0',
         quantity: 160,
@@ -584,7 +620,7 @@ export function seed(day = today()): Data {
         id: 'co-3',
         number: 'ORD-2026-103',
         type: 'Customer Order',
-        customer: 'Deccan Commercial Motors',
+        customer: customerAccounts[1].name,
         plantId: plants[1]?.id ?? plants[0]?.id ?? 'p0',
         productId: products[2]?.id ?? products[0]?.id ?? 'pr0',
         quantity: 60,
@@ -603,7 +639,7 @@ export function seed(day = today()): Data {
         id: 'co-4',
         number: 'ORD-2026-104',
         type: 'Customer Order',
-        customer: 'Western Logistics Corp',
+        customer: customerAccounts[2].name,
         plantId: plants[0]?.id ?? 'p0',
         productId: products[0]?.id ?? 'pr0',
         quantity: 45,
@@ -821,7 +857,7 @@ export function seed(day = today()): Data {
     })),
     scenario: 'Baseline operations',
     demoStep: 0,
-  };
+  });
 }
 export const demoAdmin = { userId: 'u0', role: admin };
 export function scenarioData(index: number, day: string) {

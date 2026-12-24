@@ -6,9 +6,9 @@ import {
   type StorageValue,
 } from 'zustand/middleware';
 import { execute, refreshRisks, validSession, type Command } from './commands';
-import { type Data, type Role, type Session } from './model';
+import { customer, type Data, type Role, type Session } from './model';
 import { isVendor } from './navigation';
-import { seed } from './seed';
+import { seed, withCustomerAccounts } from './seed';
 import { restoreLeads } from './sourcing';
 
 export interface Store {
@@ -16,8 +16,8 @@ export interface Store {
   session: Session | null;
   theme: 'light' | 'dark';
   run: (command: Command) => void;
-  signIn: (role: Role, password: string, vendorId?: string) => void;
-  switchRole: (role: Role, vendorId?: string) => void;
+  signIn: (role: Role, password: string, accountId?: string) => void;
+  switchRole: (role: Role, accountId?: string) => void;
   signOut: () => void;
   switchPlant: (plantId?: string) => void;
   switchVendor: (vendorId: string) => void;
@@ -61,10 +61,16 @@ function sessionForRole(
   data: Data,
   role: Role,
   plantId?: string,
-  preferredVendorId?: string,
+  accountId?: string,
 ): Session {
-  const user = data.users.find((u) => u.active && u.role === role);
+  const user = data.users.find(
+    (u) =>
+      u.active &&
+      u.role === role &&
+      (role !== customer || !accountId || u.id === accountId),
+  );
   if (!user) throw new Error('No active demo user is assigned to this role.');
+  const preferredVendorId = isVendor(role) ? accountId : undefined;
   const vendorId = isVendor(role)
     ? preferredVendorId &&
       user.vendorIds.includes(preferredVendorId) &&
@@ -101,20 +107,24 @@ export const useTower = create<Store>()(
           session: validSession(next, session) ? session : null,
         });
       },
-      signIn: (role, password, vendorId) => {
+      signIn: (role, password, accountId) => {
         if (password !== '123')
           throw new Error('Incorrect password. Try again.');
-        set({ session: sessionForRole(get().data, role, undefined, vendorId) });
+        set({
+          session: sessionForRole(get().data, role, undefined, accountId),
+        });
       },
-      switchRole: (role, vendorId) => {
+      switchRole: (role, accountId) => {
         const { data, session } = get();
         if (!session) throw new Error('Sign in to continue.');
         if (
           session.role !== role ||
-          (vendorId && session.vendorId !== vendorId)
+          (accountId &&
+            (role === customer ? session.userId : session.vendorId) !==
+              accountId)
         )
           set({
-            session: sessionForRole(data, role, session.plantId, vendorId),
+            session: sessionForRole(data, role, session.plantId, accountId),
           });
       },
       signOut: () => set({ session: null }),
@@ -140,12 +150,14 @@ export const useTower = create<Store>()(
     }),
     {
       name: storageKey,
-      version: 3,
+      version: 4,
       migrate: (saved, version): SavedWorkspace => {
         const workspace = saved as SavedWorkspace;
         return {
           ...workspace,
-          data: restoreLeads(workspace.data),
+          data: withCustomerAccounts(
+            version < 3 ? restoreLeads(workspace.data) : workspace.data,
+          ),
           session: version < 2 ? null : workspace.session,
         };
       },

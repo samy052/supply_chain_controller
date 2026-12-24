@@ -116,7 +116,7 @@ export function Status({ value }: { value: string }) {
         ? 'green'
         : /warning|pending|shortage|risk|hold|partial|high|review/i.test(value)
           ? 'amber'
-          : /in progress|transit|issued|acknowledged|production|requested|released/i.test(
+          : /in progress|transit|issued|acknowledged|production|requested|released|confirmed|in fulfillment|in assembly|dispatched|out for delivery/i.test(
                 value,
               )
             ? 'blue'
@@ -418,7 +418,7 @@ export type Field = {
   required?: boolean;
   options?: { value: string; label: string }[];
   hint?: string;
-  min?: number;
+  min?: number | string;
   step?: number | 'any';
 };
 export function Form({

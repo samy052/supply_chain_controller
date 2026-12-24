@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   admin,
+  customer,
   logistics,
   management,
   planner,
@@ -149,6 +150,7 @@ export const modules = navigation.flatMap((group) =>
 const moduleLabels = new Map(modules.map(({ key, label }) => [key, label]));
 const reads: Record<Role, string[]> = {
   [admin]: ['*'],
+  [customer]: ['dashboard', 'customer-orders', 'notifications'],
   [procurement]: [
     'dashboard',
     'exceptions',
@@ -253,6 +255,9 @@ const writes = {
   'submit-quote': [vendorCoordinator, vendorProduction],
   order: [procurement],
   demand: [procurement, planner],
+  'place-order': [customer],
+  'update-customer-order': [admin],
+  'confirm-delivery': [customer],
   acknowledge: [vendorCoordinator],
   batch: [vendorProduction],
   'raw-material': [procurement, vendorProduction, vendorCoordinator],
@@ -283,13 +288,14 @@ const writes = {
     planner,
   ],
   demo: [],
-  notify: [...(Object.keys(reads) as Role[])],
+  notify: Object.keys(reads) as Role[],
 } satisfies Record<string, readonly Role[]>;
 export type Permission = keyof typeof writes;
 export const permissions = Object.keys(writes) as Permission[];
 export const isVendor = (role: Role) =>
   role === vendorCoordinator || role === vendorProduction;
 export const canRead = (role: Role, page: string) => {
+  if (role === customer) return reads[customer].includes(page);
   const workspace =
     page === 'vendor-acknowledgment'
       ? 'purchase-orders'
@@ -303,14 +309,25 @@ export const canRead = (role: Role, page: string) => {
   );
 };
 export const canWrite = (role: Role, action: Permission) =>
-  (role === admin && action !== 'submit-quote') ||
+  (role === admin &&
+    !['submit-quote', 'place-order', 'confirm-delivery'].includes(action)) ||
   (writes[action] as readonly Role[]).includes(role);
 export const workspaceName = (role: Role) =>
-  isVendor(role) ? 'Vendor Portal' : 'Control Tower';
+  role === customer
+    ? 'Customer Portal'
+    : isVendor(role)
+      ? 'Vendor Portal'
+      : 'Control Tower';
 const vendorDashboard = 'Vendor Dashboard';
 export const dashboardTitle = (role: Role) =>
-  isVendor(role) ? vendorDashboard : 'Control Tower Dashboard';
-export const moduleLabel = (key: string, role?: Role) =>
-  key === 'dashboard' && role && isVendor(role)
-    ? vendorDashboard
-    : (moduleLabels.get(key) ?? key);
+  role === customer
+    ? 'Customer Dashboard'
+    : isVendor(role)
+      ? vendorDashboard
+      : 'Control Tower Dashboard';
+export const moduleLabel = (key: string, role?: Role) => {
+  if (key === 'customer-orders' && role === customer) return 'My Orders';
+  if (key === 'dashboard' && role && (role === customer || isVendor(role)))
+    return dashboardTitle(role);
+  return moduleLabels.get(key) ?? key;
+};

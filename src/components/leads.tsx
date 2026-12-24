@@ -8,6 +8,7 @@ import { age, quoteDeliveryDate } from '@/lib/calculations';
 import { canAct, uid } from '@/lib/commands';
 import {
   quoteUnits,
+  type CustomerOrder,
   type Lead,
   type QuoteRequest,
   type PurchaseOrder,
@@ -40,11 +41,13 @@ export function NewLeadButton() {
 export function DeliveryDays({
   day,
   target,
+  initialDays,
 }: {
   day: string;
   target?: string;
+  initialDays?: number;
 }) {
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(initialDays?.toString() ?? '');
   const delivery =
     value !== '' ? quoteDeliveryDate(day, Number(value)) : undefined;
   const late = delivery && target ? age(target, delivery) : 0;
@@ -77,16 +80,26 @@ export function NewLead({
   data,
   session,
   close,
-}: Pick<WorkspaceProps, 'data' | 'session' | 'close'>) {
+  demand,
+}: Pick<WorkspaceProps, 'data' | 'session' | 'close'> & {
+  demand?: CustomerOrder;
+}) {
   const router = useRouter();
   const [unit, setUnit] = useState<QuoteRequest['unit']>('kg');
   const plants = data.plants.filter(
-    (p) => p.active && (!session.plantId || session.plantId === p.id),
+    (p) =>
+      p.active &&
+      (!session.plantId || session.plantId === p.id) &&
+      (!demand || demand.plantId === p.id),
   );
   return (
     <Dialog
       title="New lead"
-      description="Save the material requirement first. You can review it before requesting vendor quotes."
+      description={
+        demand
+          ? 'Materials for ' + demand.number + ' · ' + demand.customer
+          : 'Save the material requirement first. You can review it before requesting vendor quotes.'
+      }
       onClose={close}
     >
       <form
@@ -99,6 +112,7 @@ export function NewLead({
               {
                 type: 'create-lead',
                 id,
+                demandOrderId: demand?.id,
                 material: String(fields.get('material')),
                 quantity: Number(fields.get('quantity')),
                 unit,
@@ -159,7 +173,12 @@ export function NewLead({
               ))}
             </select>
           </label>
-          <DeliveryDays day={data.day} />
+          <DeliveryDays
+            day={data.day}
+            initialDays={
+              demand ? Math.max(0, age(data.day, demand.targetDate)) : undefined
+            }
+          />
           <label className="form-field span-2">
             Specifications and instructions (optional)
             <textarea
@@ -328,7 +347,14 @@ export function Leads({ data, session, query, open, close }: WorkspaceProps) {
         </Panel>
       )}
       {admin && query.get('record') === 'new' && (
-        <NewLead data={data} session={session} close={close} />
+        <NewLead
+          data={data}
+          session={session}
+          close={close}
+          demand={data.customerOrders?.find(
+            (o) => o.id === query.get('demand'),
+          )}
+        />
       )}
       {current && (
         <RecordDialog
@@ -337,6 +363,14 @@ export function Leads({ data, session, query, open, close }: WorkspaceProps) {
           close={close}
         >
           <SourcingSteps {...current} />
+          {admin && current.lead.demandOrderId && (
+            <Link
+              className="text-link"
+              href={'/customer-orders/?record=' + current.lead.demandOrderId}
+            >
+              View customer order <ArrowRight size={14} />
+            </Link>
+          )}
           <Details
             items={[
               ['Material', current.lead.material],

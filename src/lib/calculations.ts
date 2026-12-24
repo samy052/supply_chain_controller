@@ -1,6 +1,7 @@
 import { differenceInCalendarDays, parseISO } from 'date-fns';
 import {
   admin,
+  customer,
   logistics,
   type AssemblyOrder,
   type CustomerOrder,
@@ -910,6 +911,14 @@ export function exceptions(d: Data, assemblies = assemblyReadiness(d)) {
 }
 
 export function readableNotification(s: Session, n: Notification) {
+  if (s.role === customer)
+    return (
+      n.role === customer &&
+      n.customerId === s.userId &&
+      n.entity === 'customer-orders' &&
+      (!s.plantId || n.plantId === s.plantId)
+    );
+  if (n.role === customer) return false;
   return (
     (n.role === 'Vendors'
       ? isVendor(s.role)
@@ -919,6 +928,48 @@ export function readableNotification(s: Session, n: Notification) {
   );
 }
 export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
+  if (s.role === customer) {
+    const account = d.users.find(
+      (u) => u.id === s.userId && u.active && u.role === customer,
+    );
+    return {
+      ...d,
+      users: account ? [account] : [],
+      customerOrders: (d.customerOrders ?? []).filter(
+        (order) =>
+          account &&
+          order.type === 'Customer Order' &&
+          order.customerId === account.id &&
+          (!s.plantId || order.plantId === s.plantId),
+      ),
+      vendors: [],
+      components: [],
+      boms: [],
+      rawMaterials: [],
+      leads: [],
+      quoteRequests: [],
+      orders: [],
+      batches: [],
+      inspections: [],
+      releases: [],
+      finished: [],
+      transporters: [],
+      shipments: [],
+      omittedShipments: [],
+      receipts: [],
+      stock: [],
+      reservations: [],
+      assemblies: [],
+      notifications: account
+        ? d.notifications.filter((n) => readableNotification(s, n))
+        : [],
+      exceptions: {},
+      comments: [],
+      audit: [],
+      integrations: [],
+      settings: { ...d.settings, notificationRules: [] },
+    };
+  }
   const vendorRole = isVendor(s.role);
   const vendor = vendorRole ? s.vendorId : vendorFilter;
   const canSeeQuotes = s.role === admin || (vendorRole && !!vendor);
@@ -996,7 +1047,14 @@ export function scoped(d: Data, s: Session, vendorFilter?: string): Data {
     : d.assemblies.filter((a) => !plant || a.plantId === plant);
   return {
     ...d,
-    leads,
+    leads: vendorRole
+      ? leads?.map((lead) => {
+          if (!lead.demandOrderId) return lead;
+          const shared = { ...lead };
+          delete shared.demandOrderId;
+          return shared;
+        })
+      : leads,
     quoteRequests,
     orders,
     batches,

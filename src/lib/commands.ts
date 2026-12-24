@@ -2,6 +2,7 @@ import {
   allocated,
   activeDemand,
   age,
+  batchLink,
   customerOrderLines,
   demandRequirements,
   departed,
@@ -23,6 +24,7 @@ import {
 } from './calculations';
 import {
   admin,
+  customer,
   logistics,
   qualityTeam,
   quoteUnits,
@@ -32,6 +34,9 @@ import {
   type BillOfMaterials,
   type Component,
   type CustomerOrder,
+  type CustomerOrderLine,
+  type OrderStage,
+  type OrderUpdate,
   type Data,
   type DocumentFile,
   type FinishedGoodsRecord,
@@ -57,6 +62,13 @@ import {
 import { canRead, canWrite, isVendor, type Permission } from './navigation';
 import { dateAt, scenarioData, seed } from './seed';
 import { nextCode, quoteNumber } from './sourcing';
+import {
+  assemblyProgress,
+  isOutbound,
+  nextOrderStage,
+  orderHistory,
+  orderTime,
+} from './order-tracking';
 
 type Master =
   | { kind: 'vendors'; record: Vendor }
@@ -76,6 +88,7 @@ export type Command =
     }
   | {
       type: 'create-lead' | 'request-quotes';
+      demandOrderId?: string;
       id?: string;
       material: string;
       quantity: number;
@@ -93,6 +106,27 @@ export type Command =
     }
   | { type: 'order'; record: PurchaseOrder }
   | { type: 'demand'; record: CustomerOrder }
+  | {
+      type: 'update-customer-order';
+      id: string;
+      from: CustomerOrder['status'];
+      status?: OrderStage;
+      note?: string;
+      carrier?: string;
+      reference?: string;
+      location?: string;
+      eta?: string;
+      receivedBy?: string;
+    }
+  | { type: 'confirm-delivery'; id: string; receivedBy: string }
+  | {
+      type: 'place-order';
+      id: string;
+      plantId: string;
+      items: CustomerOrderLine[];
+      targetDate: string;
+      priority: CustomerOrder['priority'];
+    }
   | { type: 'raw-material'; record: RawMaterialBatch }
   | { type: 'raw-material-link'; id: string; batchId: string }
   | { type: 'raw-material-quality'; id: string; status: 'Passed' | 'Failed' }
@@ -182,6 +216,9 @@ const authorization: Record<Command['type'], Permission> = {
   'submit-quote': 'submit-quote',
   order: 'order',
   demand: 'demand',
+  'place-order': 'place-order',
+  'update-customer-order': 'update-customer-order',
+  'confirm-delivery': 'confirm-delivery',
   'raw-material': 'raw-material',
   'raw-material-link': 'raw-material',
   'raw-material-quality': 'inspect',
@@ -503,7 +540,168 @@ export function execute(original: Data, s: Session, c: Command): Data {
     };
     d.audit.unshift(entry);
   };
+  const recordUpdate = (
+    order: CustomerOrder,
+    update: Omit<OrderUpdate, 'date' | 'time'>,
+  ) => {
+    const previous = order.status;
+    const history = orderHistory(order);
+    const last = history.at(-1);
+    const entry: OrderUpdate = {
+      carrier: last?.carrier,
+      reference: last?.reference,
+      eta: last?.eta,
+      location: last?.location,
+      ...update,
+      date: d.day,
+      time: orderTime(),
+    };
+    order.status = entry.status;
+    order.tracking = [...history, entry];
+    // Both dashboards show the three orders with the latest activity first.
+    const index = d.customerOrders?.indexOf(order) ?? -1;
+    if (d.customerOrders && index > 0) {
+      d.customerOrders.splice(index, 1);
+      d.customerOrders.unshift(order);
+    }
+    const title = entry.customerConfirmed ? 'Receipt confirmed' : entry.status;
+    const links = { plantId: order.plantId };
+    event(
+      'customer-orders',
+      order.id,
+      'Order tracking updated',
+      previous,
+      entry,
+      order.number + ' · ' + title,
+      links,
+    );
+    if (order.customerId)
+      notify(d, {
+        ...links,
+        ...(entry.customerConfirmed
+          ? { role: admin }
+          : { role: customer, customerId: order.customerId }),
+        entity: 'customer-orders',
+        entityId: order.id,
+        title: order.number + ' · ' + title,
+        description: entry.customerConfirmed
+          ? order.customer + ' · Received by ' + entry.receivedBy
+          : [
+              entry.note,
+              entry.location,
+              entry.eta && entry.status !== 'Delivered'
+                ? 'ETA ' + entry.eta
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'View order tracking',
+        severity: 'Information',
+      });
+  };
+  const sourcingUpdate = (id: string | undefined, note: string) => {
+    if (!id) return;
+    const order = d.customerOrders?.find(
+      (o) => o.id === id && o.type === 'Customer Order',
+    );
+    if (order && activeDemand(order))
+      recordUpdate(order, { status: 'In Fulfillment', note });
+  };
+  const supplierProgress = (po: PurchaseOrder, note: string) => {
+    const ids = new Set(po.items.map((line) => line.demandOrderId));
+    if (po.quotation)
+      ids.add(
+        d.leads?.find((lead) => lead.id === po.quotation?.leadId)
+          ?.demandOrderId,
+      );
+    for (const id of ids) sourcingUpdate(id, note);
+  };
   switch (c.type) {
+    case 'update-customer-order':
+    case 'confirm-delivery': {
+      const order = d.customerOrders?.find(
+        (o) =>
+          o.id === c.id &&
+          o.type === 'Customer Order' &&
+          (s.role !== customer || o.customerId === s.userId),
+      );
+      ensure(order, 'Customer order not found.');
+      scope(undefined, order.plantId);
+      const last = order.tracking?.at(-1);
+      if (c.type === 'confirm-delivery') {
+        ensure(
+          (isOutbound(order.status) || order.status === 'Delivered') &&
+            !last?.customerConfirmed,
+          'Confirm receipt once, after dispatch.',
+        );
+        ensure(
+          c.receivedBy.trim(),
+          'Enter the name of the person who received this order.',
+        );
+        recordUpdate(order, {
+          status: 'Delivered',
+          receivedBy: c.receivedBy.trim(),
+          customerConfirmed: true,
+          note: 'Customer confirmed receipt.',
+        });
+        break;
+      }
+      ensure(
+        order.status !== 'Delivered',
+        'This order has already been delivered.',
+      );
+      ensure(
+        c.from === order.status &&
+          (!c.status || c.status === nextOrderStage(order.status)),
+        'The order stage has changed. Review the current status before continuing.',
+      );
+      const status = c.status ?? order.status;
+      const update: Omit<OrderUpdate, 'date' | 'time'> = {
+        status,
+        note: c.note?.trim(),
+      };
+      if (status === 'Ready to Dispatch' || status === 'Dispatched') {
+        const progress = assemblyProgress(d, order);
+        ensure(
+          !progress.linked || progress.complete,
+          'Complete the linked assemblies for every ordered product before dispatch.',
+        );
+      }
+      if (c.eta && c.eta !== last?.eta) {
+        ensure(
+          date(c.eta) && c.eta >= d.day,
+          'Enter an expected delivery date from today onward.',
+        );
+        update.eta = c.eta;
+      }
+      if (c.status === 'Dispatched') {
+        ensure(
+          c.carrier?.trim() && c.reference?.trim() && c.eta && c.eta >= d.day,
+          'Dispatch requires a carrier, tracking number and current ETA.',
+        );
+        update.carrier = c.carrier?.trim();
+        update.reference = c.reference?.trim();
+      }
+      if (c.location?.trim()) {
+        ensure(
+          isOutbound(status) || status === 'Delivered',
+          'Location updates start after dispatch.',
+        );
+        update.location = c.location.trim();
+      }
+      if (status === 'Delivered') {
+        ensure(c.receivedBy?.trim(), 'Enter the name of the recipient.');
+        update.receivedBy = c.receivedBy?.trim();
+      }
+      ensure(
+        c.status ||
+          update.note ||
+          update.eta ||
+          (update.location && update.location !== last?.location),
+        'Add a note, a new location or a revised delivery estimate.',
+      );
+      recordUpdate(order, update);
+      break;
+    }
     case 'create-lead':
     case 'request-quotes': {
       let lead: Lead;
@@ -525,8 +723,20 @@ export function execute(original: Data, s: Session, c: Command): Data {
         const required = quoteDeliveryDate(d.day, c.days);
         ensure(required, 'Enter a valid number of whole days until delivery.');
         const leads = (d.leads ??= []);
+        if (c.demandOrderId)
+          ensure(
+            d.customerOrders?.some(
+              (o) =>
+                o.id === c.demandOrderId &&
+                o.type === 'Customer Order' &&
+                o.plantId === plant.id &&
+                activeDemand(o),
+            ),
+            'Choose an open customer order for this plant.',
+          );
         lead = {
           id: c.id ?? uid(),
+          ...(c.demandOrderId ? { demandOrderId: c.demandOrderId } : {}),
           number: nextCode('LEAD-', leads, 1001),
           date: d.day,
           material: c.material.trim(),
@@ -574,7 +784,9 @@ export function execute(original: Data, s: Session, c: Command): Data {
         vendorIds,
         quotes: [],
       };
+      delete request.demandOrderId;
       requests.unshift(request);
+      sourcingUpdate(lead.demandOrderId, 'Material sourcing started.');
       const daysRemaining = age(request.date, request.required);
       event(
         'quote-requests',
@@ -721,6 +933,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
       };
       d.orders.unshift(po);
       request.ordered = true;
+      supplierProgress(po, 'Materials ordered from the selected supplier.');
       event(
         'purchase-orders',
         po.id,
@@ -741,8 +954,55 @@ export function execute(original: Data, s: Session, c: Command): Data {
       });
       break;
     }
+    case 'place-order':
     case 'demand': {
-      const r = c.record;
+      let r: CustomerOrder;
+      if (c.type === 'place-order') {
+        const account = d.users.find((u) => u.id === s.userId)!;
+        ensure(c.id.trim() && c.items.length, 'Add at least one product.');
+        ensure(
+          ['Standard', 'High', 'Urgent'].includes(c.priority),
+          'Choose a valid priority.',
+        );
+        const items = c.items.map(({ productId, quantity }) => ({
+          productId,
+          quantity,
+        }));
+        const quantity = sum(items, (line) => line.quantity);
+        ensure(
+          integer(quantity) && quantity > 0,
+          'Enter a positive whole quantity.',
+        );
+        r = {
+          id: c.id,
+          number: nextCode(
+            'ORD-' + d.day.slice(0, 4) + '-',
+            d.customerOrders ?? [],
+            106,
+          ),
+          type: 'Customer Order',
+          customer: account.name,
+          customerId: account.id,
+          plantId: c.plantId,
+          productId: items[0].productId,
+          quantity,
+          items,
+          orderDate: d.day,
+          targetDate: c.targetDate,
+          priority: c.priority,
+          status: 'Confirmed',
+          tracking: [
+            {
+              status: 'Confirmed',
+              date: d.day,
+              time: orderTime(),
+              note: 'Order placed.',
+            },
+          ],
+        };
+      } else {
+        r = c.record;
+      }
       const links = scope(undefined, r.plantId);
       const lines = customerOrderLines(r);
       ensure(
@@ -771,12 +1031,28 @@ export function execute(original: Data, s: Session, c: Command): Data {
       event(
         'customer-orders',
         r.id,
-        'Demand order created',
+        c.type === 'place-order'
+          ? 'Customer order placed'
+          : 'Demand order created',
         undefined,
-        r,
+        structuredClone(r),
         r.number,
         links,
       );
+      if (c.type === 'place-order') {
+        // Keep the order above any component shortage alerts it generated in the bell.
+        refreshRisks(d);
+        notify(d, {
+          ...links,
+          role: admin,
+          entity: 'customer-orders',
+          entityId: r.id,
+          title: 'New customer order · ' + r.number,
+          description: `${r.customer} · ${r.quantity} ${r.quantity === 1 ? 'unit' : 'units'} · Due ${r.targetDate}`,
+          severity: 'Information',
+        });
+        return d;
+      }
       break;
     }
     case 'raw-material': {
@@ -1060,6 +1336,10 @@ export function execute(original: Data, s: Session, c: Command): Data {
         links,
       );
       p.status = c.status;
+      if (c.status === 'Issued')
+        supplierProgress(p, 'Components ordered for production.');
+      if (c.status === 'Cancelled')
+        supplierProgress(p, 'The supply plan is being revised.');
       break;
     }
     case 'acknowledge': {
@@ -1073,6 +1353,7 @@ export function execute(original: Data, s: Session, c: Command): Data {
         'An issued order needs valid production and delivery commitments.',
       );
       p.status = 'Acknowledged';
+      supplierProgress(p, 'A supplier confirmed the supply schedule.');
       p.originalCommit = c.delivery;
       p.productionCommit = c.production;
       event(
@@ -1238,6 +1519,13 @@ export function execute(original: Data, s: Session, c: Command): Data {
       };
       const links = scope(p.vendorId, p.plantId);
       put(d.batches, r);
+      if (!prev?.actualEnd && r.actualEnd)
+        sourcingUpdate(
+          line.demandOrderId,
+          'A component batch completed production.',
+        );
+      else if (!prev?.produced && r.produced > 0)
+        sourcingUpdate(line.demandOrderId, 'Component production started.');
       event(
         'production',
         b.id,
@@ -1708,6 +1996,21 @@ export function execute(original: Data, s: Session, c: Command): Data {
       }
       const links = scope(h.vendorId, h.plantId);
       d.receipts.push({ ...r, user: s.userId });
+      const receivedOrders = new Set(
+        r.items
+          .filter((item) => item.accepted > 0)
+          .map((item) => {
+            const shipmentItem = h.items.find(
+              (i) => i.id === item.shipmentItemId,
+            );
+            return (
+              shipmentItem &&
+              batchLink(d, shipmentItem.batchId).line?.demandOrderId
+            );
+          }),
+      );
+      for (const id of receivedOrders)
+        sourcingUpdate(id, 'Components received at the assembly plant.');
       event(
         'goods-receipts',
         r.id,
@@ -1822,6 +2125,50 @@ export function execute(original: Data, s: Session, c: Command): Data {
         d.reservations = d.reservations.filter((r) => r.assemblyId !== a.id);
       const r = { ...a, decisions: prev?.decisions ?? [] };
       put(d.assemblies, r);
+      for (const demandId of new Set([a.demandOrderId, prev?.demandOrderId])) {
+        if (!demandId) continue;
+        const demand = d.customerOrders?.find(
+          (o) => o.id === demandId && o.type === 'Customer Order',
+        );
+        if (
+          !demand ||
+          isOutbound(demand.status) ||
+          demand.status === 'Delivered'
+        )
+          continue;
+        const progress = assemblyProgress(d, demand);
+        if (!progress.complete && demand.status === 'Ready to Dispatch') {
+          recordUpdate(demand, {
+            status: progress.linked ? 'In Assembly' : 'In Fulfillment',
+            note: 'Assembly quantities revised. Dispatch is pending.',
+          });
+        } else if (a.demandOrderId !== demandId || a.status === 'Cancelled') {
+          continue;
+        } else if (progress.complete && demand.status !== 'Ready to Dispatch') {
+          recordUpdate(demand, {
+            status: 'Ready to Dispatch',
+            note: 'Assembly complete for all ordered products.',
+          });
+        } else if (
+          !progress.complete &&
+          (a.status === 'Released' || a.status === 'Completed') &&
+          (prev?.status !== a.status ||
+            prev.demandOrderId !== a.demandOrderId ||
+            prev.quantity !== a.quantity)
+        ) {
+          recordUpdate(demand, {
+            status: 'In Assembly',
+            note: progress.completed
+              ? `${progress.completed} of ${progress.total} units assembled.`
+              : 'Assembly released for production.',
+          });
+        } else if (demand.status === 'Confirmed') {
+          recordUpdate(demand, {
+            status: 'In Fulfillment',
+            note: 'Assembly planned.',
+          });
+        }
+      }
       event(
         'assembly-orders',
         a.id,
